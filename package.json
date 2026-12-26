@@ -1,0 +1,21 @@
+{
+  "name": "orq-open",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Skeleton standalone/portable — orq-open (agnóstico de IA)",
+  "packageManager": "pnpm@10.13.1",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "dev": "pnpm --filter @orq-open/shared run build && pnpm -r --parallel run dev",
+    "build": "pnpm --filter @orq-open/shared run build && pnpm --filter @orq-open/server run build && pnpm --filter @orq-open/web run build",
+    "typecheck": "pnpm --filter @orq-open/shared run build && pnpm -r run typecheck",
+    "clean": "pnpm -r --if-present run clean"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "esbuild"
+    ]
+  }
+}

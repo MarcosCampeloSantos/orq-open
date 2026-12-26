@@ -1,0 +1,69 @@
+import { z } from "zod";
+import { agentConfigSchema, agentStateSchema } from "./agents.js";
+import { providerPublicSchema } from "./providers.js";
+import { demandSchema, taskSchema, taskStatusSchema, workflowSchema } from "./workflow.js";
+
+// Snapshot completo do estado da aplicação (também usado por GET /api/state).
+export const appStateSnapshotSchema = z.object({
+  appName: z.string(),
+  schemaVersion: z.number().int(),
+  providers: z.array(providerPublicSchema),
+  agents: z.array(agentConfigSchema),
+  workflows: z.array(workflowSchema),
+  demands: z.array(demandSchema),
+  tasks: z.array(taskSchema),
+});
+export type AppStateSnapshot = z.infer<typeof appStateSnapshotSchema>;
+
+// União discriminada de eventos SSE.
+export const sseEventSchema = z.discriminatedUnion("type", [
+  z.object({
+    type: z.literal("state.snapshot"),
+    payload: appStateSnapshotSchema,
+  }),
+  z.object({
+    type: z.literal("agent.state"),
+    payload: z.object({
+      agentId: z.string(),
+      state: agentStateSchema,
+    }),
+  }),
+  z.object({
+    type: z.literal("task.updated"),
+    payload: z.object({
+      taskId: z.string(),
+      demandId: z.string().nullable(),
+      status: taskStatusSchema,
+    }),
+  }),
+  z.object({
+    type: z.literal("chat.delta"),
+    payload: z.object({
+      agentId: z.string(),
+      delta: z.string(),
+    }),
+  }),
+  z.object({
+    type: z.literal("handoff"),
+    payload: z.object({
+      fromAgentId: z.string(),
+      toAgentId: z.string(),
+      reason: z.string(),
+    }),
+  }),
+  z.object({
+    type: z.literal("sidecar.status"),
+    payload: z.object({
+      status: z.enum(["offline", "starting", "ready", "error"]),
+      detail: z.string().nullable(),
+    }),
+  }),
+  z.object({
+    type: z.literal("log"),
+    payload: z.object({
+      level: z.enum(["debug", "info", "warn", "error"]),
+      message: z.string(),
+    }),
+  }),
+]);
+export type SseEvent = z.infer<typeof sseEventSchema>;

@@ -1,0 +1,123 @@
+import { countTable, db, queryRun } from "./index.js";
+
+type Migration = { version: number; name: string; sql: string };
+
+const migrations: Migration[] = [
+  {
+    version: 1,
+    name: "core_tables",
+    sql: `
+      CREATE TABLE IF NOT EXISTS providers (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        source TEXT NOT NULL,
+        protocol TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        base_url TEXT,
+        api_key TEXT,
+        models TEXT NOT NULL DEFAULT '[]',
+        max_concurrency INTEGER NOT NULL DEFAULT 1,
+        configured INTEGER NOT NULL DEFAULT 0,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS agents (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        role_title TEXT NOT NULL,
+        system_prompt TEXT NOT NULL,
+        provider_id TEXT REFERENCES providers(id) ON DELETE SET NULL,
+        model_id TEXT,
+        reasoning_effort TEXT,
+        allowed_tools TEXT NOT NULL DEFAULT '[]',
+        can_write_memory INTEGER NOT NULL DEFAULT 0,
+        desk_x REAL NOT NULL DEFAULT 0,
+        desk_y REAL NOT NULL DEFAULT 0,
+        desk_z REAL NOT NULL DEFAULT 0,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS workflows (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        steps TEXT NOT NULL DEFAULT '[]',
+        is_default INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS demands (
+        id TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'queued',
+        workflow_id TEXT REFERENCES workflows(id) ON DELETE SET NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS tasks (
+        id TEXT PRIMARY KEY,
+        demand_id TEXT NOT NULL REFERENCES demands(id) ON DELETE CASCADE,
+        step_key TEXT NOT NULL,
+        agent_id TEXT REFERENCES agents(id) ON DELETE SET NULL,
+        status TEXT NOT NULL DEFAULT 'queued',
+        result TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        type TEXT NOT NULL,
+        payload TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+    `,
+  },
+];
+
+// Idempotente: aplica apenas migrations ainda não registradas em schema_migrations.
+export function runMigrations(): void {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS schema_migrations (
+      version INTEGER PRIMARY KEY,
+      name TEXT NOT NULL,
+      applied_at TEXT NOT NULL
+    );
+  `);
+
+  const applied = new Set(
+    db
+      .prepare("SELECT version FROM schema_migrations")
+      .all()
+      .map((row) => Number(row.version)),
+  );
+
+  for (const migration of migrations) {
+    if (applied.has(migration.version)) continue;
+
+    db.exec("BEGIN");
+    try {
+      db.exec(migration.sql);
+      queryRun(
+        "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)",
+        migration.version,
+        migration.name,
+        new Date().toISOString(),
+      );
+      db.exec("COMMIT");
+    } catch (error) {
+      db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+}
+
+export function migrationCount(): number {
+  return countTable("schema_migrations");
+}

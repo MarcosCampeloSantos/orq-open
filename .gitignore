@@ -1,0 +1,10 @@
+node_modules/
+dist/
+.env
+*.log
+
+# Conteúdo local ignorado; apenas os .gitkeep são rastreados
+data/*
+!data/.gitkeep
+runtime/*
+!runtime/.gitkeep

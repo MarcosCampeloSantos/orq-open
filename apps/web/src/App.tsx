@@ -1,0 +1,65 @@
+import { useState } from "react";
+import { APP_NAME } from "@orq-open/shared";
+import { AgentsTab } from "./components/AgentsTab";
+import { DemandsTab } from "./components/DemandsTab";
+import { OfficeTab } from "./components/OfficeTab";
+import { ProvidersTab } from "./components/ProvidersTab";
+import { StatusTab } from "./components/StatusTab";
+
+export type TabId = "escritorio" | "demandas" | "agentes" | "provedores" | "status";
+
+const TABS: { id: TabId; label: string; icon: string }[] = [
+  { id: "escritorio", label: "Escritório", icon: "▦" },
+  { id: "demandas", label: "Demandas", icon: "☰" },
+  { id: "agentes", label: "Agentes", icon: "◉" },
+  { id: "provedores", label: "Provedores", icon: "⚡" },
+  { id: "status", label: "Status", icon: "♥" },
+];
+
+export default function App() {
+  const [tab, setTab] = useState<TabId>("escritorio");
+
+  return (
+    <div className="flex h-screen overflow-hidden bg-slate-950 text-slate-100">
+      {/* Sidebar fixa */}
+      <aside className="flex w-56 shrink-0 flex-col border-r border-slate-800 bg-slate-900">
+        <div className="border-b border-slate-800 px-5 py-4">
+          <h1 className="text-lg font-bold tracking-tight">{APP_NAME}</h1>
+          <p className="text-xs text-slate-400">escritório de agentes</p>
+        </div>
+        <nav className="flex flex-1 flex-col gap-1 p-3">
+          {TABS.map((item) => {
+            const active = tab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setTab(item.id)}
+                className={`flex items-center gap-3 rounded-lg px-3 py-2 text-left text-sm transition-colors ${
+                  active
+                    ? "bg-indigo-500/15 text-indigo-300"
+                    : "text-slate-400 hover:bg-slate-800 hover:text-slate-200"
+                }`}
+              >
+                <span aria-hidden className="w-5 text-center">{item.icon}</span>
+                {item.label}
+              </button>
+            );
+          })}
+        </nav>
+        <div className="border-t border-slate-800 px-5 py-3 text-xs text-slate-500">
+          v0.1.0 — Etapa 4
+        </div>
+      </aside>
+
+      {/* Conteúdo da aba ativa */}
+      <main className="flex-1 overflow-y-auto p-6">
+        {tab === "escritorio" && <OfficeTab />}
+        {tab === "demandas" && <DemandsTab />}
+        {tab === "agentes" && <AgentsTab />}
+        {tab === "provedores" && <ProvidersTab />}
+        {tab === "status" && <StatusTab />}
+      </main>
+    </div>
+  );
+}
