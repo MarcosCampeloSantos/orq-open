@@ -3,78 +3,44 @@ import type {
   ModelsListResult,
   ProviderModel,
   ProviderPublic,
-  ProviderTestResult,
 } from "@orq-open/shared";
 import { getProviderMeta } from "../db/providers.js";
 import { listModelAccess } from "../db/modelAccess.js";
-import { listModelLimits } from "../db/modelLimits.js";
 import type {
   SidecarCredentialEntry,
   SidecarModelInfo,
-  SidecarOauthAttempt,
-  SidecarOauthAttemptStatus,
   SidecarProviderInfo,
 } from "../opencode/OpencodeAdapter.js";
-import type { OpencodeAdapter } from "../opencode/OpencodeAdapter.js";
 import {
-  discoveredModelEntry,
   packageToProtocol,
   readIsolatedConfig,
-  writeIsolatedConfig,
   type EncodedModel,
-  type EncodedProvider,
   type IsolatedConfigDoc,
 } from "../sidecar/configGenerator.js";
-import type { SidecarManager } from "../sidecar/SidecarManager.js";
 import { defaultMaxConcurrency, inferProviderKind } from "./providerKind.js";
+import {
+  engineAdapter,
+  isolatedHome,
+  readConfigSafe,
+  retryOn404,
+  toFileModel,
+  toProviderModel,
+} from "./modelShared.js";
+import { testConnectivity } from "./modelConnectivity.js";
 
 // Fonte única de provedores/modelos: config isolada do motor (providers
 // custom) + catálogo carregado pelo motor (builtin/integrações) + metadados
 // próprios do SQLite (max_concurrency/enabled/limites manuais de contexto e
 // saída). Mutações gravam no arquivo e o motor faz hot-reload em ~1,5s sem
 // restart — nada aqui reinicia o motor.
+//
+// Fatia modular (zero mudança de comportamento): base compartilhada em
+// modelShared.ts, connectivity em modelConnectivity.ts, refresh local em
+// modelDiscovery.ts e integrações/autenticação em modelIntegrations.ts. Este
+// arquivo fica com o núcleo do catálogo (engine view, catálogo do gateway,
+// cards e snapshot público) e reexporta a superfície pública original no fim.
 
-let managerRef: SidecarManager | null = null;
 let lastGoodCards: ModelProviderCard[] | null = null;
-
-export function initModelCatalog(manager: SidecarManager): void {
-  managerRef = manager;
-}
-
-// homeDir da config isolada (sempre disponível após initModelCatalog).
-export function isolatedHome(): string {
-  if (!managerRef) throw new Error("modelCatalog não inicializado");
-  return managerRef.status().homeDir;
-}
-
-export function engineAdapter(): OpencodeAdapter | null {
-  return managerRef?.getAdapter() ?? null;
-}
-
-export function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-// O registro de integrações pode levar alguns segundos para carregar após o
-// motor ficar pronto (404 transitório): repete apenas em 404.
-export async function retryOn404<T>(fn: () => Promise<T>, attempts = 3, delayMs = 1_500): Promise<T> {
-  let lastError: unknown;
-  for (let attempt = 0; attempt < attempts; attempt += 1) {
-    try {
-      return await fn();
-    } catch (error) {
-      lastError = error;
-      const status = error instanceof Error ? (error as { status?: number }).status : undefined;
-      if (status !== 404) throw error;
-      if (attempt < attempts - 1) await sleep(delayMs);
-    }
-  }
-  throw lastError;
-}
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
 
 // ------------------------------------------------------------------ engine --
 
@@ -97,42 +63,6 @@ async function collectEngineView(): Promise<EngineView | null> {
   } catch {
     return null;
   }
-}
-
-// ------------------------------------------------------------- transformações --
-
-function positiveOr(value: number | undefined, fallback: number): number {
-  return typeof value === "number" && Number.isFinite(value) && value > 0 ? Math.floor(value) : fallback;
-}
-
-// Model.Info do motor -> ProviderModel do projeto.
-export function toProviderModel(model: SidecarModelInfo): ProviderModel {
-  const id = model.modelID ?? model.id;
-  return {
-    id,
-    name: model.name || id,
-    contextLimit: positiveOr(model.limit?.context, 128_000),
-    outputLimit: positiveOr(model.limit?.output, 8_192),
-    supportsImages: model.capabilities?.input?.includes("image") ?? false,
-    reasoningEfforts: (model.variants ?? []).map((variant) => variant.id),
-  };
-}
-
-// Modelo codificado da config isolada -> ProviderModel (o arquivo é a fonte
-// efetiva para providers custom; campos ausentes caem no fallback do motor).
-// Os esforços de raciocínio reais vivem em "variants" no arquivo — o motor só
-// os respeita quando declarados ali (sem variants ele fabrica defaults
-// próprios).
-export function toFileModel(modelID: string, encoded: EncodedModel): ProviderModel {
-  const variants = Array.isArray(encoded.variants) ? encoded.variants : [];
-  return {
-    id: modelID,
-    name: encoded.name || modelID,
-    contextLimit: positiveOr(encoded.limit?.context, 128_000),
-    outputLimit: positiveOr(encoded.limit?.output, 8_192),
-    supportsImages: encoded.capabilities?.input?.includes("image") ?? false,
-    reasoningEfforts: variants.map((variant) => variant.id),
-  };
 }
 
 // Provider custom: o arquivo É a fonte efetiva (o motor carrega dele), então
@@ -230,15 +160,7 @@ async function getIntegrationNames(): Promise<Map<string, string>> {
   }
 }
 
-// -------------------------------------------------------------------- cards --
-
-function readConfigSafe(): IsolatedConfigDoc | null {
-  try {
-    return readIsolatedConfig(isolatedHome());
-  } catch {
-    return null;
-  }
-}
+// ------------------------------------------------------------------ cards --
 
 // Join do resultado da verificação de acesso (SQLite, v5) nos modelos do
 // card — a UI marca em vermelho os que a conta atual não pode usar. Sem rows
@@ -419,627 +341,43 @@ export async function listProviderPublic(): Promise<ProviderPublic[]> {
   });
 }
 
-// ------------------------------------------------------------- connectivity --
+// ------------------------------------------- superfície pública original --
+// Reexports dos módulos temáticos: todo consumidor de modelCatalog.js continua
+// funcionando sem alteração (initModelCatalog, retryOn404, testConnectivity,
+// refreshLocalCustomProviders, integrações/oauth etc.).
 
-// Extrai ids de modelos de um corpo JSON no formato { data: [{ id }] | [string] }.
-export function extractModelIds(text: string): string[] {
-  try {
-    const parsed = JSON.parse(text) as { data?: unknown };
-    if (!parsed || !Array.isArray(parsed.data)) return [];
-    return parsed.data
-      .map((item) => {
-        if (typeof item === "string") return item;
-        if (item && typeof item === "object" && typeof (item as { id?: unknown }).id === "string") {
-          return (item as { id: string }).id;
-        }
-        return "";
-      })
-      .filter((id) => id.length > 0);
-  } catch {
-    return [];
-  }
-}
-
-function nonEmptyString(value: unknown): string | undefined {
-  return typeof value === "string" && value.trim() !== "" ? value : undefined;
-}
-
-function positiveNumberOr(value: unknown, fallback: number): number {
-  return typeof value === "number" && Number.isFinite(value) && value > 0 ? Math.floor(value) : fallback;
-}
-
-function stringArrayOr(value: unknown): string[] | undefined {
-  if (!Array.isArray(value)) return undefined;
-  const items = value.filter((item): item is string => typeof item === "string" && item.trim() !== "");
-  return items.length > 0 ? items : undefined;
-}
-
-// Mescla um item do endpoint com a entrada atual do arquivo (fallback para o
-// que o endpoint não expõe). Formas aceitas (best-effort, openai-compatible e
-// anthropic-compatible divergem entre si):
-// - name: display_name | name | existing.name | id
-// - contextLimit: context_length | meta.n_ctx | context_window | existing | 128000
-// - outputLimit: max_output_tokens | max_tokens | existing | 8192
-// - supportsImages: architecture.input_modalities contém "image", senão
-//   existing ?? false
-// - reasoningEfforts: reasoning.supported_efforts não vazio, senão
-//   reasoning_efforts não vazio, senão existing ?? []
-function mergeDiscoveredModel(
-  id: string,
-  record: Record<string, unknown> | undefined,
-  existing: ProviderModel | undefined,
-): ProviderModel {
-  const meta = record?.meta as Record<string, unknown> | undefined;
-  const architecture = record?.architecture as Record<string, unknown> | undefined;
-  const reasoning = record?.reasoning as Record<string, unknown> | undefined;
-
-  const inputModalities = stringArrayOr(architecture?.input_modalities);
-  const efforts =
-    stringArrayOr(reasoning?.supported_efforts) ?? stringArrayOr(record?.reasoning_efforts);
-
-  return {
-    id,
-    name:
-      nonEmptyString(record?.display_name) ??
-      nonEmptyString(record?.name) ??
-      existing?.name ??
-      id,
-    contextLimit:
-      positiveNumberOr(record?.context_length, 0) ||
-      positiveNumberOr(meta?.n_ctx, 0) ||
-      positiveNumberOr(record?.context_window, 0) ||
-      existing?.contextLimit ||
-      128_000,
-    outputLimit:
-      positiveNumberOr(record?.max_output_tokens, 0) ||
-      positiveNumberOr(record?.max_tokens, 0) ||
-      existing?.outputLimit ||
-      8_192,
-    supportsImages: inputModalities
-      ? inputModalities.includes("image")
-      : (existing?.supportsImages ?? false),
-    reasoningEfforts: efforts ?? existing?.reasoningEfforts ?? [],
-  };
-}
-
-// Descoberta/enriquecimento best-effort de uma resposta de /models:
-// { data: [...] } ou [ ... ]; cada item com "id" vira um ProviderModel.
-// existingModels = entradas atuais do arquivo (preserva name/limites/
-// imagem/reasoning para campos que o endpoint não expõe). Itens sem id são
-// ignorados; ids duplicados aparecem uma única vez.
-export function extractDiscoveredModels(
-  text: string,
-  existingModels?: ProviderModel[],
-): ProviderModel[] {
-  let items: unknown[];
-  try {
-    const parsed = JSON.parse(text) as unknown;
-    if (Array.isArray(parsed)) {
-      items = parsed;
-    } else if (parsed && typeof parsed === "object" && Array.isArray((parsed as { data?: unknown }).data)) {
-      items = (parsed as { data: unknown[] }).data;
-    } else {
-      return [];
-    }
-  } catch {
-    return [];
-  }
-
-  const existingById = new Map((existingModels ?? []).map((model) => [model.id, model]));
-  const result: ProviderModel[] = [];
-  const seen = new Set<string>();
-  for (const item of items) {
-    if (typeof item === "string") {
-      const id = nonEmptyString(item);
-      if (id && !seen.has(id)) {
-        seen.add(id);
-        result.push(mergeDiscoveredModel(id, undefined, existingById.get(id)));
-      }
-      continue;
-    }
-    if (!item || typeof item !== "object") continue;
-    const record = item as Record<string, unknown>;
-    const id = nonEmptyString(record.id);
-    if (!id || seen.has(id)) continue;
-    seen.add(id);
-    result.push(mergeDiscoveredModel(id, record, existingById.get(id)));
-  }
-  return result;
-}
-
-// Teste de connectivity (timeout 5s):
-// - openai-compatible: GET <baseUrl>/models com Authorization: Bearer <apiKey>.
-// - anthropic-compatible: GET <baseUrl>/v1/models com x-api-key + anthropic-version.
-// Em sucesso, discoveredModelDetails traz os detalhes best-effort de cada
-// modelo descoberto (preenchem o cadastro em vez dos defaults).
-export async function testConnectivity(target: {
-  baseUrl: string | null;
-  apiKey?: string | null;
-  protocol?: string;
-}): Promise<ProviderTestResult> {
-  const baseUrl = (target.baseUrl ?? "").replace(/\/+$/, "");
-  if (!baseUrl) {
-    return { ok: false, latencyMs: 0, discoveredModels: [], error: "baseUrl ausente" };
-  }
-
-  const anthropic = target.protocol === "anthropic-compatible";
-  const url = anthropic ? `${baseUrl}/v1/models` : `${baseUrl}/models`;
-  const headers: Record<string, string> = { Accept: "application/json" };
-  if (anthropic) {
-    headers["anthropic-version"] = "2023-06-01";
-    if (target.apiKey) headers["x-api-key"] = target.apiKey;
-  } else if (target.apiKey) {
-    headers.Authorization = `Bearer ${target.apiKey}`;
-  }
-
-  const started = Date.now();
-  try {
-    const res = await fetch(url, { headers, signal: AbortSignal.timeout(5_000) });
-    const latencyMs = Date.now() - started;
-    const text = await res.text();
-    if (!res.ok) {
-      const body = text.trim() === "" ? "" : `: ${text.slice(0, 200)}`;
-      return {
-        ok: false,
-        latencyMs,
-        discoveredModels: [],
-        error: `HTTP ${res.status} ao consultar ${url}${body}`,
-      };
-    }
-    const discovered = extractDiscoveredModels(text);
-    return {
-      ok: true,
-      latencyMs,
-      discoveredModels: discovered.map((model) => model.id),
-      discoveredModelDetails: discovered,
-    };
-  } catch (error) {
-    return {
-      ok: false,
-      latencyMs: Date.now() - started,
-      discoveredModels: [],
-      error: `falha ao consultar ${url}: ${errorMessage(error)}`,
-    };
-  }
-}
-
-export type ProviderTarget = {
-  id: string;
-  source: "custom" | "opencode-builtin";
-  baseUrl: string | null;
-  apiKey: string | null;
-  protocol: string;
-};
-
-// Resolve um provider para teste de connectivity. Config isolada primeiro
-// (custom); builtin (integração) cai no fallback: o motor reporta o provider
-// com settings.baseURL/apiKey (a mesma fonte que alimenta o card).
-// null = não existe em lugar nenhum (ou motor indisponível).
-export async function resolveProviderTarget(providerId: string): Promise<ProviderTarget | null> {
-  const doc = readConfigSafe();
-  const entry = doc?.providers?.[providerId];
-  if (entry) {
-    return {
-      id: providerId,
-      source: "custom",
-      baseUrl: entry.settings?.baseURL ?? null,
-      apiKey: entry.settings?.apiKey ?? null,
-      protocol: packageToProtocol(entry.package),
-    };
-  }
-  const adapter = engineAdapter();
-  if (!adapter) return null;
-  try {
-    const providers = await retryOn404(() => adapter.listProviders());
-    const info = providers.find((p) => p.id === providerId);
-    if (!info) return null;
-    const rawApiKey = info.settings?.apiKey;
-    return {
-      id: providerId,
-      source: "opencode-builtin",
-      baseUrl: info.settings?.baseURL ?? null,
-      apiKey: typeof rawApiKey === "string" ? rawApiKey : null,
-      protocol: packageToProtocol(info.package),
-    };
-  } catch {
-    return null;
-  }
-}
-
-// ------------------------------------------------------- refresh local (auto) --
-
-export type RefreshOutcome = {
-  ok: true;
-  // Quantos providers locais foram de fato consultados (cooldown/lock descontados).
-  probed: number;
-  // Providers cuja entrada no arquivo foi reescrita por diferença real.
-  changed: string[];
-  // Falhas transitórias (timeout/HTTP/lista vazia) — informativas; o arquivo
-  // nunca é apagado por causa delas.
-  failed: { id: string; error: string }[];
-};
-
-const REFRESH_COOLDOWN_MS = 20_000;
-const REFRESH_TIMEOUT_MS = 2_000;
-const refreshLastAttempt = new Map<string, number>();
-const refreshInFlight = new Set<string>();
-
-// Modelo JÁ cadastrado: a única alteração permitida é o tamanho do contexto
-// (detail.contextLimit — o endpoint é a fonte; se não expõe contexto, a
-// cadeia em extractDiscoveredModels cai no valor existente e nada muda).
-// Exceção: modelo com contexto configurado manualmente (override no SQLite)
-// mantém o valor manual — "manual vence" (pinned). name/saída/imagens/
-// reasoning (variants) congelam no que foi gravado no cadastro. Modelos
-// ausentes da lista descoberta são preservados.
-function mergeDiscoveredIntoEncoded(
-  existing: EncodedModel,
-  detail: ProviderModel,
-  pinned: boolean,
-): EncodedModel {
-  if (pinned) return existing;
-  const limit = existing.limit ?? { context: 128_000, output: 8_192 };
-  return { ...existing, limit: { ...limit, context: detail.contextLimit } };
-}
-
-function applyDiscoveredToProvider(
-  entry: EncodedProvider,
-  discovered: ProviderModel[],
-  pinned: Set<string>,
-): boolean {
-  const models: Record<string, EncodedModel> = { ...(entry.models ?? {}) };
-  let changed = false;
-  for (const detail of discovered) {
-    const existing = models[detail.id];
-    const next = existing
-      ? mergeDiscoveredIntoEncoded(existing, detail, pinned.has(detail.id))
-      : discoveredModelEntry(detail.id, detail);
-    if (JSON.stringify(models[detail.id] ?? null) !== JSON.stringify(next)) {
-      models[detail.id] = next;
-      changed = true;
-    }
-  }
-  if (changed) entry.models = models;
-  return changed;
-}
-
-// Renovação dos providers custom locais (os que têm baseURL na config
-// isolada): GET <baseUrl>/models (timeout 2s) -> extractDiscoveredModels ->
-// reescreve o arquivo SOMENTE onde há diferença real (read-modify-write que
-// preserva agents/outros providers). Em modelo já cadastrado a única
-// alteração permitida é o tamanho do contexto — exceto quando o contexto foi
-// configurado manualmente (override no SQLite: manual vence); modelos novos
-// entram com os detalhes completos do endpoint.
-// Falha transitória (timeout, HTTP != 2xx, lista vazia) não apaga nada — só
-// reporta em "failed". Cooldown de 20s por provider + lock anti-concorrência;
-// bypassCooldown ignora o cooldown (botão manual da UI).
-export async function refreshLocalCustomProviders(options?: {
-  bypassCooldown?: boolean;
-}): Promise<RefreshOutcome> {
-  const doc = readConfigSafe();
-  const providers = doc?.providers ?? {};
-  const discoveredById = new Map<string, ProviderModel[]>();
-  const failed: { id: string; error: string }[] = [];
-  let probed = 0;
-
-  for (const [providerId, entry] of Object.entries(providers)) {
-    if (!entry || typeof entry !== "object") continue;
-    const settings = entry.settings ?? {};
-    const baseUrl =
-      typeof settings.baseURL === "string" ? settings.baseURL.replace(/\/+$/, "") : "";
-    if (!baseUrl) continue; // sem URL não há o que consultar
-
-    const now = Date.now();
-    if (
-      !options?.bypassCooldown &&
-      now - (refreshLastAttempt.get(providerId) ?? 0) < REFRESH_COOLDOWN_MS
-    ) {
-      continue;
-    }
-    if (refreshInFlight.has(providerId)) continue;
-
-    refreshInFlight.add(providerId);
-    refreshLastAttempt.set(providerId, now);
-    probed += 1;
-    try {
-      const anthropic = packageToProtocol(entry.package) === "anthropic-compatible";
-      const url = anthropic ? `${baseUrl}/v1/models` : `${baseUrl}/models`;
-      const headers: Record<string, string> = { Accept: "application/json" };
-      if (anthropic) {
-        headers["anthropic-version"] = "2023-06-01";
-        if (settings.apiKey) headers["x-api-key"] = settings.apiKey;
-      } else if (settings.apiKey) {
-        headers.Authorization = `Bearer ${settings.apiKey}`;
-      }
-
-      const res = await fetch(url, { headers, signal: AbortSignal.timeout(REFRESH_TIMEOUT_MS) });
-      const text = await res.text();
-      if (!res.ok) {
-        failed.push({ id: providerId, error: `HTTP ${res.status}` });
-        continue;
-      }
-      const existingModels = Object.entries(entry.models ?? {}).map(([modelID, encoded]) =>
-        toFileModel(modelID, encoded),
-      );
-      const discovered = extractDiscoveredModels(text, existingModels);
-      if (discovered.length === 0) {
-        failed.push({ id: providerId, error: "lista de modelos vazia" });
-        continue;
-      }
-      discoveredById.set(providerId, discovered);
-    } catch (error) {
-      failed.push({ id: providerId, error: errorMessage(error) });
-    } finally {
-      refreshInFlight.delete(providerId);
-    }
-  }
-
-  // Uma única escrita atômica no fim (lê o arquivo de novo para não perder
-  // mutações paralelas); só reescreve entries com diferença real.
-  const changed: string[] = [];
-  if (discoveredById.size > 0) {
-    const fresh = readConfigSafe();
-    if (fresh?.providers) {
-      for (const [providerId, discovered] of discoveredById) {
-        const entry = fresh.providers[providerId];
-        if (!entry) continue; // provider removido entre a leitura e a escrita
-        // Contexto configurado manualmente (override no SQLite) vence o endpoint.
-        const pinned = new Set(
-          listModelLimits(providerId)
-            .filter((row) => row.context_limit !== null)
-            .map((row) => row.model_id),
-        );
-        if (applyDiscoveredToProvider(entry, discovered, pinned)) changed.push(providerId);
-      }
-      if (changed.length > 0) writeIsolatedConfig(isolatedHome(), fresh);
-    }
-  }
-
-  return { ok: true, probed, changed, failed };
-}
-
-// ---------------------------------------------------------------- catálogo --
-
-// Integration.Info -> entrada pública do catálogo (sem segredos; labels/ids
-// de conexão apenas, nunca o valor da credencial).
-export function toCatalogEntry(integration: {
-  id: string;
-  name: string;
-  methods: { type?: string }[];
-  connections: { id?: string; label?: string; name?: string; method?: string; type?: string; status?: string }[];
-}) {
-  const methods = integration.methods.map((method) =>
-    typeof method.type === "string" ? method.type : "unknown",
-  );
-  return {
-    id: integration.id,
-    name: integration.name,
-    connected: integration.connections.length > 0,
-    supportsKey: methods.includes("key"),
-    methods,
-    connections: integration.connections.map((connection) => ({
-      id: typeof connection.id === "string" ? connection.id : null,
-      label: connection.label ?? connection.name ?? "",
-      method: connection.method ?? connection.type ?? null,
-      status: connection.status ?? null,
-    })),
-  };
-}
-
-export type CatalogQueryResult =
-  | { total: number; data: ReturnType<typeof toCatalogEntry>[] }
-  | { status: number; error: string };
-
-// Catálogo de integrações com busca (q) e limite. O registro real tem ~341
-// integrações: limite máximo precisa cobri-las.
-export async function catalogQuery(q: string, limitRaw: number | undefined): Promise<CatalogQueryResult> {
-  const adapter = engineAdapter();
-  if (!adapter) {
-    return { status: 409, error: "motor de execução indisponível no momento" };
-  }
-  try {
-    const integrations = await retryOn404(() => adapter.listIntegrations());
-    const query = q.trim().toLowerCase();
-    const limit =
-      limitRaw !== undefined && Number.isInteger(limitRaw) && limitRaw > 0
-        ? Math.min(limitRaw, 500)
-        : 50;
-
-    let entries = integrations.map(toCatalogEntry);
-    if (query) {
-      entries = entries.filter(
-        (entry) => entry.id.toLowerCase().includes(query) || entry.name.toLowerCase().includes(query),
-      );
-    }
-    return { total: entries.length, data: entries.slice(0, limit) };
-  } catch (error) {
-    return { status: 502, error: `falha ao consultar o catálogo: ${errorMessage(error)}` };
-  }
-}
-
-export type ConnectOutcome = { ok: true } | { status: number; error: string };
-
-// Conecta chave de API de uma integração no motor
-// (POST /api/integration/{id}/connect/key -> 204).
-export async function connectIntegration(
-  integrationId: string,
-  key: string,
-  label?: string,
-): Promise<ConnectOutcome> {
-  const adapter = engineAdapter();
-  if (!adapter) {
-    return { status: 409, error: "motor de execução indisponível no momento" };
-  }
-  try {
-    await retryOn404(() => adapter.connectIntegrationKey(integrationId, key, label));
-    return { ok: true };
-  } catch (error) {
-    const status = error instanceof Error ? (error as { status?: number }).status : 0;
-    if (status === 404) {
-      return { status: 404, error: `integração '${integrationId}' não encontrada no motor` };
-    }
-    if (status === 400) {
-      return { status: 400, error: `chave rejeitada pelo motor: ${errorMessage(error)}` };
-    }
-    return { status: 502, error: `falha ao conectar a integração '${integrationId}': ${errorMessage(error)}` };
-  }
-}
-
-// Após remover credenciais o motor recarrega os providers (~1,5s de hot-
-// reload): durante a janela, /api/provider pode devolver lista incompleta
-// (providers da integração ainda não removidos, builtin ainda não
-// re-registrado). Responder na hora faz a UI atualizar exatamente nesse
-// estado transitório e o card builtin (sempre visível) some até o próximo
-// reload. Espera a lista assentar (duas leituras idênticas consecutivas,
-// não vazia) antes de responder; teto ~5s — esgotado, responde do mesmo
-// jeito (a UI mostra o que o motor devolver).
-const SETTLE_TIMEOUT_MS = 5_000;
-const SETTLE_INTERVAL_MS = 500;
-
-async function waitForEngineSettle(adapter: OpencodeAdapter): Promise<void> {
-  const started = Date.now();
-  let previous = "";
-  while (Date.now() - started < SETTLE_TIMEOUT_MS) {
-    await new Promise((resolve) => setTimeout(resolve, SETTLE_INTERVAL_MS));
-    try {
-      const providers = await adapter.listProviders();
-      const snapshot = providers.map((provider) => provider.id).sort().join(",");
-      if (snapshot !== "" && snapshot === previous) return;
-      previous = snapshot;
-    } catch {
-      previous = ""; // leitura falhou (motor recarregando): não conta
-    }
-  }
-}
-
-export type DisconnectOutcome =
-  | { ok: true; removed: number }
-  | { status: number; error: string };
-
-// Desconecta integração removendo as credenciais armazenadas. O motor 2.6.7
-// não expõe disconnect de integração; remoção da credencial é o caminho real.
-export async function disconnectIntegration(integrationId: string): Promise<DisconnectOutcome> {
-  const adapter = engineAdapter();
-  if (!adapter) {
-    return { status: 409, error: "motor de execução indisponível no momento" };
-  }
-  try {
-    const integrations = await retryOn404(() => adapter.listIntegrations());
-    const integration = integrations.find((candidate) => candidate.id === integrationId);
-    if (!integration) {
-      return { status: 404, error: `integração '${integrationId}' não encontrada no motor` };
-    }
-    const credentials = (await adapter.listCredentials()).filter(
-      (credential) => credential.integrationID === integrationId,
-    );
-    for (const credential of credentials) {
-      await adapter.deleteCredential(credential.id);
-    }
-    if (credentials.length > 0) await waitForEngineSettle(adapter);
-    return { ok: true, removed: credentials.length };
-  } catch (error) {
-    const status = error instanceof Error ? (error as { status?: number }).status : 0;
-    if (status === 404) {
-      return { status: 404, error: `integração ou credencial '${integrationId}' não encontrada no motor` };
-    }
-    return { status: 502, error: `falha ao desconectar a integração '${integrationId}': ${errorMessage(error)}` };
-  }
-}
-
-// ------------------------------------------------- autenticação (integrações) --
-
-export type OauthStartOutcome =
-  | { ok: true; attempt: SidecarOauthAttempt }
-  | { status: number; error: string };
-
-// Inicia login por conta (device flow) de uma integração. Sem methodId, usa o
-// primeiro método oauth da integração (genérico — nenhum id de marca fixo).
-// A tentativa devolve url + instruções para o usuário autorizar no navegador;
-// o motor resolve sozinho (mode "auto") — a UI só acompanha o status.
-export async function startIntegrationOauth(
-  integrationId: string,
-  methodId?: string,
-  label?: string,
-): Promise<OauthStartOutcome> {
-  const adapter = engineAdapter();
-  if (!adapter) {
-    return { status: 409, error: "motor de execução indisponível no momento" };
-  }
-  try {
-    let method = methodId;
-    if (!method) {
-      const integrations = await retryOn404(() => adapter.listIntegrations());
-      const integration = integrations.find((candidate) => candidate.id === integrationId);
-      if (!integration) {
-        return { status: 404, error: `integração '${integrationId}' não encontrada no motor` };
-      }
-      const oauth = integration.methods.find(
-        (candidate) => candidate.type === "oauth" && typeof candidate.id === "string" && candidate.id !== "",
-      );
-      if (!oauth?.id) {
-        return { status: 400, error: `integração '${integrationId}' não oferece login por conta` };
-      }
-      method = oauth.id;
-    }
-    const attempt = await adapter.startIntegrationOauth(integrationId, method, label);
-    return { ok: true, attempt };
-  } catch (error) {
-    const status = error instanceof Error ? (error as { status?: number }).status : 0;
-    if (status === 404) {
-      return { status: 404, error: `integração '${integrationId}' não encontrada no motor` };
-    }
-    if (status === 400) {
-      return { status: 400, error: `motor rejeitou o início do login: ${errorMessage(error)}` };
-    }
-    return { status: 502, error: `falha ao iniciar login de '${integrationId}': ${errorMessage(error)}` };
-  }
-}
-
-export type OauthStatusOutcome =
-  | { ok: true; attemptStatus: SidecarOauthAttemptStatus }
-  | { status: number; error: string };
-
-// Consulta o status de uma tentativa de login (a UI faz polling enquanto
-// "pending"; o motor resolve sozinho em mode "auto").
-export async function getOauthAttemptStatus(
-  integrationId: string,
-  attemptId: string,
-): Promise<OauthStatusOutcome> {
-  const adapter = engineAdapter();
-  if (!adapter) {
-    return { status: 409, error: "motor de execução indisponível no momento" };
-  }
-  try {
-    const attemptStatus = await adapter.getOauthAttemptStatus(integrationId, attemptId);
-    return { ok: true, attemptStatus };
-  } catch (error) {
-    const httpStatus = error instanceof Error ? (error as { status?: number }).status : 0;
-    if (httpStatus === 404) {
-      return { status: 404, error: `tentativa '${attemptId}' não encontrada (cancelada ou expirada)` };
-    }
-    return { status: 502, error: `falha ao consultar a tentativa: ${errorMessage(error)}` };
-  }
-}
-
-export type OauthCancelOutcome = { ok: true } | { status: number; error: string };
-
-// Cancela uma tentativa de login (descarta o attempt; GET posterior -> 404).
-export async function cancelOauthAttempt(
-  integrationId: string,
-  attemptId: string,
-): Promise<OauthCancelOutcome> {
-  const adapter = engineAdapter();
-  if (!adapter) {
-    return { status: 409, error: "motor de execução indisponível no momento" };
-  }
-  try {
-    await adapter.cancelOauthAttempt(integrationId, attemptId);
-    return { ok: true };
-  } catch (error) {
-    const httpStatus = error instanceof Error ? (error as { status?: number }).status : 0;
-    if (httpStatus === 404) {
-      return { status: 404, error: `tentativa '${attemptId}' não encontrada (já cancelada ou expirada)` };
-    }
-    return { status: 502, error: `falha ao cancelar a tentativa: ${errorMessage(error)}` };
-  }
-}
-
+export {
+  engineAdapter,
+  initModelCatalog,
+  isolatedHome,
+  retryOn404,
+  sleep,
+  toFileModel,
+  toProviderModel,
+} from "./modelShared.js";
+export {
+  extractDiscoveredModels,
+  extractModelIds,
+  resolveProviderTarget,
+  testConnectivity,
+} from "./modelConnectivity.js";
+export type { ProviderTarget } from "./modelConnectivity.js";
+export { refreshLocalCustomProviders } from "./modelDiscovery.js";
+export type { RefreshOutcome } from "./modelDiscovery.js";
+export {
+  cancelOauthAttempt,
+  catalogQuery,
+  connectIntegration,
+  disconnectIntegration,
+  getOauthAttemptStatus,
+  startIntegrationOauth,
+  toCatalogEntry,
+} from "./modelIntegrations.js";
+export type {
+  CatalogQueryResult,
+  ConnectOutcome,
+  DisconnectOutcome,
+  OauthCancelOutcome,
+  OauthStartOutcome,
+  OauthStatusOutcome,
+} from "./modelIntegrations.js";
