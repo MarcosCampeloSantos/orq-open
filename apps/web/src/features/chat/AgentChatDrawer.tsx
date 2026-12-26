@@ -1,4 +1,16 @@
 import { useEffect, useRef, useState } from "react";
+import {
+  ChevronsDown,
+  LoaderCircle,
+  Maximize2,
+  MessageSquare,
+  MessageSquarePlus,
+  Minimize2,
+  Send,
+  Settings,
+  Square,
+  X,
+} from "lucide-react";
 import type { AgentConfig, ChatMessage, SubagentInfo } from "@orq-open/shared";
 import { getJson, postJson } from "../../api";
 import { useOrqStore } from "../../store/useOrqStore";
@@ -401,34 +413,51 @@ export function AgentChatDrawer({ agentId, onClose }: { agentId: string; onClose
                 onClick={() => void handleNewSession()}
                 disabled={newSessionPending || running || notRunnable}
                 title="nova sessão de chat — o histórico fica preservado e a conversa recomeça do zero"
-                className="rounded-md border border-slate-700 px-2 py-1 text-xs text-slate-300 hover:bg-slate-800 disabled:opacity-50"
+                aria-label="Nova sessão"
+                className="rounded-md border border-slate-700 px-2 py-1.5 text-xs text-slate-300 hover:bg-slate-800 disabled:opacity-50"
               >
-                {newSessionPending ? "…" : "Nova sessão"}
+                {newSessionPending ? (
+                  <LoaderCircle className="h-3.5 w-3.5 animate-spin" aria-hidden />
+                ) : (
+                  <MessageSquarePlus className="h-3.5 w-3.5" aria-hidden />
+                )}
               </button>
               <button
                 type="button"
                 onClick={toggleWidth}
                 title={wide ? "voltar à largura normal" : "ampliar a largura do chat"}
                 aria-label={wide ? "voltar à largura normal" : "ampliar a largura do chat"}
-                className="rounded-md border border-slate-700 px-2 py-1 text-xs text-slate-300 hover:bg-slate-800"
+                className="rounded-md border border-slate-700 px-2 py-1.5 text-xs text-slate-300 hover:bg-slate-800"
               >
-                {wide ? "normal" : "largo"}
+                {wide ? (
+                  <Minimize2 className="h-3.5 w-3.5" aria-hidden />
+                ) : (
+                  <Maximize2 className="h-3.5 w-3.5" aria-hidden />
+                )}
               </button>
               {agent && (
                 <button
                   type="button"
                   onClick={() => setMode(mode === "chat" ? "config" : "chat")}
-                  className="rounded-md border border-slate-700 px-2 py-1 text-xs text-slate-300 hover:bg-slate-800"
+                  title={mode === "chat" ? "configurar o agente" : "voltar ao chat"}
+                  aria-label={mode === "chat" ? "configurar o agente" : "voltar ao chat"}
+                  className="rounded-md border border-slate-700 px-2 py-1.5 text-xs text-slate-300 hover:bg-slate-800"
                 >
-                  {mode === "chat" ? "Configurar" : "Chat"}
+                  {mode === "chat" ? (
+                    <Settings className="h-3.5 w-3.5" aria-hidden />
+                  ) : (
+                    <MessageSquare className="h-3.5 w-3.5" aria-hidden />
+                  )}
                 </button>
               )}
               <button
                 type="button"
                 onClick={onClose}
-                className="rounded-md border border-slate-700 px-2 py-1 text-xs text-slate-400 hover:bg-slate-800"
+                title="fechar"
+                aria-label="fechar"
+                className="rounded-md border border-slate-700 px-2 py-1.5 text-xs text-slate-400 hover:bg-slate-800"
               >
-                fechar
+                <X className="h-3.5 w-3.5" aria-hidden />
               </button>
             </div>
           </div>
@@ -481,8 +510,12 @@ export function AgentChatDrawer({ agentId, onClose }: { agentId: string; onClose
             )}
 
             {/* Histórico + streaming (área relativa: ancoragem do botão de
-                "Ir para o final") */}
-            <div className="relative flex-1">
+                "Ir para o final"). min-h-0 É OBRIGATÓRIO: sem ele o flex item
+                não encolhe abaixo do conteúdo (min-height:auto) e o input —
+                irmão seguinte — é empurrado para fora da viewport quando o
+                histórico cresce; com ele o scroll interno (h-full
+                overflow-y-auto) rola e o input fica ancorado embaixo. */}
+            <div className="relative flex-1 min-h-0">
               <div
                 ref={scrollRef}
                 onScroll={handleScroll}
@@ -524,9 +557,11 @@ export function AgentChatDrawer({ agentId, onClose }: { agentId: string; onClose
                 <button
                   type="button"
                   onClick={() => scrollToBottom(true)}
-                  className="absolute bottom-3 left-1/2 z-10 -translate-x-1/2 rounded-full border border-slate-600 bg-slate-800/95 px-3 py-1.5 text-[11px] text-slate-200 shadow-lg hover:bg-slate-700"
+                  title="Ir para o final"
+                  aria-label="Ir para o final"
+                  className="absolute bottom-3 left-1/2 z-10 -translate-x-1/2 rounded-full border border-slate-600 bg-slate-800/95 p-2 text-slate-200 shadow-lg hover:bg-slate-700"
                 >
-                  ↓ Ir para o final
+                  <ChevronsDown className="h-4 w-4" aria-hidden />
                 </button>
               )}
             </div>
@@ -561,18 +596,26 @@ export function AgentChatDrawer({ agentId, onClose }: { agentId: string; onClose
                   <button
                     type="button"
                     onClick={abort}
-                    className="rounded-md border border-rose-400/25 bg-rose-400/10 px-3 py-2 text-xs font-semibold text-rose-300/90 hover:bg-rose-400/15"
+                    title="parar o turno em andamento"
+                    aria-label="Parar"
+                    className="rounded-md border border-rose-400/25 bg-rose-400/10 px-3 py-2 text-rose-300/90 hover:bg-rose-400/15"
                   >
-                    Parar
+                    <Square className="h-3.5 w-3.5 fill-current" aria-hidden />
                   </button>
                 ) : (
                   <button
                     type="button"
                     onClick={send}
                     disabled={sending || notRunnable || input.trim() === ""}
-                    className="rounded-md bg-indigo-500 px-3 py-2 text-xs font-semibold text-white hover:bg-indigo-400 disabled:opacity-50"
+                    title="enviar mensagem"
+                    aria-label="Enviar"
+                    className="rounded-md bg-indigo-500 px-3 py-2 text-white hover:bg-indigo-400 disabled:opacity-50"
                   >
-                    {sending ? "…" : "Enviar"}
+                    {sending ? (
+                      <LoaderCircle className="h-4 w-4 animate-spin" aria-hidden />
+                    ) : (
+                      <Send className="h-4 w-4" aria-hidden />
+                    )}
                   </button>
                 )}
               </div>

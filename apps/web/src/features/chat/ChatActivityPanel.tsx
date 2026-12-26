@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { ChevronDown, ChevronRight } from "lucide-react";
 import type { ChatActivityItem } from "@orq-open/shared";
 
 // Painel de atividades detalhadas do turno (tool calls: ler/escrever arquivo,
@@ -37,9 +38,11 @@ export function ChatActivityPanel({
         aria-expanded={open}
         className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-[11px] text-slate-300 hover:text-slate-100"
       >
-        <span aria-hidden className="text-[10px] text-slate-500">
-          {open ? "▾" : "▸"}
-        </span>
+        {open ? (
+          <ChevronDown className="h-3.5 w-3.5 shrink-0 text-slate-500" aria-hidden />
+        ) : (
+          <ChevronRight className="h-3.5 w-3.5 shrink-0 text-slate-500" aria-hidden />
+        )}
         <span className="min-w-0 flex-1 truncate">{title}</span>
         {running > 0 && (
           <span

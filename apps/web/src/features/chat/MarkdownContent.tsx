@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
+import { Check, Copy } from "lucide-react";
 
 // Markdown seguro do chat (Fase 2): react-markdown + remark-gfm — SEM HTML cru
 // (o renderizador não executa HTML do markdown; sem vetor de XSS). Cobre listas,
 // tabelas (GFM), negrito/itálico, inline code, citações e blocos de código
-// destacados com botão "Copiar" (feedback breve "Copiado").
+// destacados com botão de ícone copiar (feedback breve: ícone de check).
 // Streaming: durante o turno (chat.delta) o texto entra como texto leve
 // (whitespace-pre-wrap, sem parse); o Markdown completo renderiza no chat.done
 // (mensagem persistida re-renderiza com streaming=false) — sem throttle
@@ -42,8 +43,18 @@ export function CopyTextButton({
   }
 
   return (
-    <button type="button" onClick={handleCopy} className={className}>
-      {copied ? "Copiado" : label}
+    <button
+      type="button"
+      onClick={handleCopy}
+      className={className}
+      title={copied ? "Copiado" : label}
+      aria-label={copied ? "Copiado" : label}
+    >
+      {copied ? (
+        <Check className="h-3 w-3" aria-hidden />
+      ) : (
+        <Copy className="h-3 w-3" aria-hidden />
+      )}
     </button>
   );
 }
@@ -62,7 +73,7 @@ function CodeBlock({ children }: { children?: ReactNode }) {
       </pre>
       <CopyTextButton
         getText={() => preRef.current?.textContent ?? ""}
-        className="absolute right-1.5 top-1.5 rounded border border-slate-600/70 bg-slate-800/90 px-1.5 py-0.5 text-[10px] text-slate-400 hover:text-slate-200"
+        className="absolute right-1.5 top-1.5 rounded border border-slate-600/70 bg-slate-800/90 p-1 text-slate-400 hover:text-slate-200"
       />
     </div>
   );

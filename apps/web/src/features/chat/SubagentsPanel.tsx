@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { ChevronDown, ChevronRight } from "lucide-react";
 import type { SubagentInfo } from "@orq-open/shared";
 
 // Card compacto de subagentes do turno (acima do input do chat): contagem de
@@ -30,9 +31,11 @@ export function SubagentsPanel({ subagents }: { subagents: SubagentInfo[] }) {
         aria-expanded={open}
         className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs text-slate-300 hover:text-slate-100"
       >
-        <span aria-hidden className="text-[10px] text-slate-500">
-          {open ? "▾" : "▸"}
-        </span>
+        {open ? (
+          <ChevronDown className="h-3.5 w-3.5 shrink-0 text-slate-500" aria-hidden />
+        ) : (
+          <ChevronRight className="h-3.5 w-3.5 shrink-0 text-slate-500" aria-hidden />
+        )}
         <span className="min-w-0 flex-1 truncate">{title}</span>
         {running > 0 && (
           <span

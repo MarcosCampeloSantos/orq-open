@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { Check, X } from "lucide-react";
 import type { AgentConfig, WaitingReason } from "@orq-open/shared";
 import { postJson } from "../../api";
 
@@ -87,9 +88,11 @@ export function AgentStatusBanner({ agent }: { agent: AgentConfig | null }) {
               type="button"
               onClick={() => void gate("approve")}
               disabled={gateBusy}
-              className="shrink-0 rounded-md border border-emerald-400/30 bg-emerald-400/10 px-2.5 py-1 text-[11px] font-semibold text-emerald-200 hover:bg-emerald-400/20 disabled:opacity-50"
+              title="aprovar"
+              aria-label="Aprovar"
+              className="shrink-0 rounded-md border border-emerald-400/30 bg-emerald-400/10 p-1.5 text-emerald-200 hover:bg-emerald-400/20 disabled:opacity-50"
             >
-              Aprovar
+              <Check className="h-3.5 w-3.5" aria-hidden />
             </button>
             <button
               type="button"
@@ -98,9 +101,11 @@ export function AgentStatusBanner({ agent }: { agent: AgentConfig | null }) {
                 setGateError(null);
               }}
               disabled={gateBusy}
-              className="shrink-0 rounded-md border border-rose-400/30 bg-rose-400/10 px-2.5 py-1 text-[11px] font-semibold text-rose-200 hover:bg-rose-400/20 disabled:opacity-50"
+              title="rejeitar"
+              aria-label="Rejeitar"
+              className="shrink-0 rounded-md border border-rose-400/30 bg-rose-400/10 p-1.5 text-rose-200 hover:bg-rose-400/20 disabled:opacity-50"
             >
-              Rejeitar
+              <X className="h-3.5 w-3.5" aria-hidden />
             </button>
           </>
         )}
@@ -128,9 +133,11 @@ export function AgentStatusBanner({ agent }: { agent: AgentConfig | null }) {
             type="button"
             onClick={() => void gate("reject")}
             disabled={gateBusy}
-            className="shrink-0 rounded-md border border-rose-400/30 bg-rose-400/10 px-2.5 py-1 text-[11px] font-semibold text-rose-200 hover:bg-rose-400/20 disabled:opacity-50"
+            title="confirmar a rejeição"
+            aria-label="Confirmar"
+            className="shrink-0 rounded-md border border-rose-400/30 bg-rose-400/10 p-1.5 text-rose-200 hover:bg-rose-400/20 disabled:opacity-50"
           >
-            Confirmar
+            <Check className="h-3.5 w-3.5" aria-hidden />
           </button>
           <button
             type="button"
@@ -140,9 +147,11 @@ export function AgentStatusBanner({ agent }: { agent: AgentConfig | null }) {
               setGateError(null);
             }}
             disabled={gateBusy}
-            className="shrink-0 rounded-md border border-slate-600 px-2.5 py-1 text-[11px] text-slate-300 hover:bg-slate-800 disabled:opacity-50"
+            title="cancelar"
+            aria-label="Cancelar"
+            className="shrink-0 rounded-md border border-slate-600 p-1.5 text-slate-300 hover:bg-slate-800 disabled:opacity-50"
           >
-            Cancelar
+            <X className="h-3.5 w-3.5" aria-hidden />
           </button>
         </div>
       )}

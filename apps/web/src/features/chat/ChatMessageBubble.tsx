@@ -1,4 +1,5 @@
 import type { ChatActivityItem, ChatMessage } from "@orq-open/shared";
+import { ChevronRight, RotateCcw } from "lucide-react";
 import { ChatActivityPanel } from "./ChatActivityPanel";
 import { CopyTextButton, MarkdownContent } from "./MarkdownContent";
 
@@ -70,9 +71,16 @@ function ReasoningBlock({ text, open }: { text: string; open?: boolean }) {
   return (
     <details
       open={open}
-      className="mb-2 rounded-md border border-slate-700/60 bg-slate-900/50 px-2 py-1.5"
+      className="group mb-2 rounded-md border border-slate-700/60 bg-slate-900/50 px-2 py-1.5"
     >
-      <summary className="cursor-pointer select-none text-[10px] font-semibold uppercase tracking-wide text-slate-500 hover:text-slate-400">
+      {/* Marcador nativo do <details> trocado pelo chevron lucide (girado via
+          group-open quando o bloco está aberto; list-none + marker hidden
+          removem o triângulo padrão do browser). */}
+      <summary className="flex cursor-pointer select-none items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wide text-slate-500 list-none hover:text-slate-400 [&::-webkit-details-marker]:hidden">
+        <ChevronRight
+          className="h-3 w-3 shrink-0 text-slate-500 transition-transform group-open:rotate-90"
+          aria-hidden
+        />
         Pensamento
       </summary>
       <p className="mt-1 whitespace-pre-wrap break-words text-[11px] italic text-slate-400">
@@ -152,7 +160,7 @@ export function ChatMessageBubble({
           {!isUser && (
             <CopyTextButton
               getText={() => message.content}
-              className="shrink-0 rounded px-1 py-0.5 text-slate-500 hover:bg-slate-700/50 hover:text-slate-300"
+              className="shrink-0 rounded p-1 text-slate-500 hover:bg-slate-700/50 hover:text-slate-300"
             />
           )}
         </div>
@@ -161,9 +169,11 @@ export function ChatMessageBubble({
             type="button"
             onClick={() => onRetry(message)}
             disabled={retryBusy}
-            className="mt-1.5 rounded-md border border-amber-400/25 bg-amber-400/10 px-2 py-1 text-[11px] font-semibold text-amber-300/90 hover:bg-amber-400/15 disabled:opacity-50"
+            title="Tentar novamente"
+            aria-label="Tentar novamente"
+            className="mt-1.5 rounded-md border border-amber-400/25 bg-amber-400/10 p-1.5 text-amber-300/90 hover:bg-amber-400/15 disabled:opacity-50"
           >
-            Tentar novamente
+            <RotateCcw className="h-3.5 w-3.5" aria-hidden />
           </button>
         )}
       </div>

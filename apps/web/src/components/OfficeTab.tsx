@@ -7,6 +7,7 @@ import { OfficeScene, type OfficeControls } from "../scene/OfficeScene";
 import { WebGLErrorBoundary, isWebGLAvailable } from "../scene/WebGLErrorBoundary";
 import { STATE_COLORS, stateVisual, isActiveState } from "../scene/stateColors";
 import { Alert } from "./ui";
+import { RotateCcw, TriangleAlert } from "lucide-react";
 
 // Aba Escritório: escritório 3D low-poly com fallback 2D.
 // - Estado 100% via useOrqStore (snapshot + SSE ao vivo + handoffs + motor);
@@ -318,7 +319,7 @@ function FlatDesk({
           {visual.label}
         </span>
         {(!agent.providerId || !agent.modelId) && (
-          <span className="text-[10px] text-amber-400">⚠</span>
+          <TriangleAlert className="h-3 w-3 text-amber-400" aria-hidden />
         )}
       </div>
     </button>
@@ -336,9 +337,11 @@ export function ErrorPanel({ message, onRetry }: { message: string; onRetry: () 
       <button
         type="button"
         onClick={onRetry}
-        className="mt-2 rounded-md border border-rose-400/25 px-3 py-1 text-xs text-rose-300/90 hover:bg-rose-400/10"
+        title="Tentar novamente"
+        aria-label="Tentar novamente"
+        className="mt-2 rounded-md border border-rose-400/25 p-1.5 text-rose-300/90 hover:bg-rose-400/10"
       >
-        Tentar novamente
+        <RotateCcw className="h-3.5 w-3.5" aria-hidden />
       </button>
     </Alert>
   );

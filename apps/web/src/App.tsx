@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { Building2, Cpu, ListChecks, type LucideIcon } from "lucide-react";
 import { Toaster } from "sonner";
 import { ConfirmHost } from "./components/confirm";
 import { APP_NAME } from "@orq-open/shared";
@@ -9,10 +10,12 @@ import { useOrqStore } from "./store/useOrqStore";
 
 export type TabId = "escritorio" | "demandas" | "providers";
 
-const TABS: { id: TabId; label: string; icon: string }[] = [
-  { id: "escritorio", label: "Escritório", icon: "▦" },
-  { id: "demandas", label: "Demandas", icon: "☰" },
-  { id: "providers", label: "Providers", icon: "⚙" },
+// Ícones da navegação via lucide (glyphs de texto viraram componentes —
+// mesma biblioteca do resto da UI).
+const TABS: { id: TabId; label: string; icon: LucideIcon }[] = [
+  { id: "escritorio", label: "Escritório", icon: Building2 },
+  { id: "demandas", label: "Demandas", icon: ListChecks },
+  { id: "providers", label: "Providers", icon: Cpu },
 ];
 
 export default function App() {
@@ -50,7 +53,7 @@ export default function App() {
                     : "text-slate-400 hover:bg-slate-800 hover:text-slate-200"
                 }`}
               >
-                <span aria-hidden className="w-5 text-center">{item.icon}</span>
+                <item.icon aria-hidden className="h-4 w-4 shrink-0" />
                 {item.label}
               </button>
             );
