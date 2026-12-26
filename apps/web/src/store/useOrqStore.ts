@@ -12,8 +12,8 @@ import { getJson } from "../api";
 
 export type ConnectionState = "connecting" | "connected" | "disconnected";
 
-// Ciclo de vida do side-car (espelha o enum do evento SSE "sidecar.status").
-export type SidecarLifeState = "offline" | "starting" | "ready" | "error";
+// Ciclo de vida do motor de execução (espelha o enum do evento SSE "engine.status").
+export type EngineLifeState = "offline" | "starting" | "ready" | "error";
 
 export type ChatToolCall = { tool: string; phase: string };
 
@@ -36,8 +36,8 @@ type OrqStore = {
   hydrating: boolean;
   hydrateError: string | null;
   connection: ConnectionState;
-  // Estado de vida do side-car (seed via GET /api/status + evento SSE).
-  sidecarStatus: SidecarLifeState | null;
+  // Estado de vida do motor de execução (seed via GET /api/status + evento SSE).
+  engineStatus: EngineLifeState | null;
   chatStreams: Record<string, ChatStream>;
   // contador por agente: incrementa a cada chat.done (o drawer usa como
   // gatilho para recarregar o histórico persistido).
@@ -49,7 +49,7 @@ type OrqStore = {
   startEvents: () => void;
   resetChatStream: (agentId: string) => void;
   clearChatStream: (agentId: string) => void;
-  setSidecarStatus: (status: SidecarLifeState | null) => void;
+  setEngineStatus: (status: EngineLifeState | null) => void;
   // Remove handoffs com mais de maxAgeMs (usado pelas linhas de handoff 3D).
   pruneHandoffs: (maxAgeMs: number) => void;
 };
@@ -65,7 +65,7 @@ export const useOrqStore = create<OrqStore>()((set, get) => ({
   hydrating: false,
   hydrateError: null,
   connection: "connecting",
-  sidecarStatus: null,
+  engineStatus: null,
   chatStreams: {},
   chatDoneSeq: {},
   lastHandoffs: [],
@@ -175,12 +175,12 @@ export const useOrqStore = create<OrqStore>()((set, get) => ({
         return;
       }
 
-      case "sidecar.status":
-        set({ sidecarStatus: event.payload.status });
+      case "engine.status":
+        set({ engineStatus: event.payload.status });
         return;
 
       case "log":
-        // Status tab faz polling próprio; logs ficam no servidor.
+        // Logs ficam no servidor (a UI não mantém polling próprio).
         return;
     }
   },
@@ -208,7 +208,7 @@ export const useOrqStore = create<OrqStore>()((set, get) => ({
   clearChatStream: (agentId) =>
     set({ chatStreams: { ...get().chatStreams, [agentId]: { ...EMPTY_STREAM, running: false } } }),
 
-  setSidecarStatus: (status) => set({ sidecarStatus: status }),
+  setEngineStatus: (status) => set({ engineStatus: status }),
 
   pruneHandoffs: (maxAgeMs) => {
     const cutoff = Date.now() - maxAgeMs;

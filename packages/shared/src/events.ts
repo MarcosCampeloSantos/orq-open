@@ -49,7 +49,7 @@ export const sseEventSchema = z.discriminatedUnion("type", [
     type: z.literal("chat.tool"),
     payload: z.object({
       agentId: z.string(),
-      // Tracking genérico dos frames `session.tool.*` do side-car
+      // Tracking genérico dos frames `session.tool.*` do motor
       // (called/success/failed); o nome sai do payload quando disponível.
       tool: z.string(),
       phase: z.string(),
@@ -73,7 +73,7 @@ export const sseEventSchema = z.discriminatedUnion("type", [
     }),
   }),
   z.object({
-    type: z.literal("sidecar.status"),
+    type: z.literal("engine.status"),
     payload: z.object({
       status: z.enum(["offline", "starting", "ready", "error"]),
       detail: z.string().nullable(),

@@ -5,6 +5,7 @@ import { registerAgentRoutes } from "./api/agents.js";
 import { registerChatRoutes } from "./api/chat.js";
 import { registerDemandRoutes } from "./api/demands.js";
 import { registerEventRoutes } from "./api/events.js";
+import { registerModelRoutes } from "./api/models.js";
 import { registerProviderRoutes } from "./api/providers.js";
 import { registerSidecarRoutes } from "./api/sidecar.js";
 import { registerStateRoutes } from "./api/state.js";
@@ -16,6 +17,7 @@ import { Orchestrator } from "./orchestrator/Orchestrator.js";
 import { Scheduler } from "./scheduler/Scheduler.js";
 import { SidecarManager } from "./sidecar/SidecarManager.js";
 import { EventBus } from "./services/EventBus.js";
+import { initModelCatalog } from "./services/modelCatalog.js";
 import { SidecarEventBridge } from "./services/SidecarEventBridge.js";
 
 const HOST = "127.0.0.1";
@@ -39,7 +41,30 @@ const sidecar = new SidecarManager({
   },
 });
 
+// Catálogo de modelos: fonte única (motor + config isolada + metadados SQLite).
+initModelCatalog(sidecar);
+
 await server.register(cors, { origin: DEV_SERVER_ORIGINS });
+
+// Tolerar corpo JSON vazio: o cliente web sempre envia Content-Type:
+// application/json mesmo sem body (ex.: POST /api/models/test com {}).
+// O parser default do Fastify recusaria com 400 (FST_ERR_CTP_EMPTY_JSON_BODY).
+server.addContentTypeParser(
+  "application/json",
+  { parseAs: "string" },
+  (_request, body, done) => {
+    const raw = typeof body === "string" ? body : body.toString("utf8");
+    if (raw.trim() === "") {
+      done(null, {});
+      return;
+    }
+    try {
+      done(null, JSON.parse(raw));
+    } catch (error) {
+      done(error as Error);
+    }
+  },
+);
 
 // Núcleo de execução: hub de eventos -> ponte do stream do side-car ->
 // scheduler (fila + semáforos) -> orquestrador (workflow/gates/handoffs).
@@ -68,7 +93,8 @@ const orchestrator = new Orchestrator({
 
 registerStateRoutes(server, sidecar);
 registerAgentRoutes(server);
-registerProviderRoutes(server, sidecar);
+registerModelRoutes(server);
+registerProviderRoutes(server);
 registerSidecarRoutes(server, sidecar);
 registerEventRoutes(server, bus);
 registerChatRoutes(server, scheduler);

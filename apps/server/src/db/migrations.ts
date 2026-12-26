@@ -43,6 +43,33 @@ function upV2(): void {
   `);
 }
 
+// v3: providers vira SOMENTE metadados próprios (max_concurrency/enabled por
+// providerId). O catálogo de provedores/modelos passa a viver na config
+// isolada do motor (fonte única) — ver sidecar/configGenerator.ts.
+// DROP COLUMN exige SQLite 3.35+ (node:sqlite do Node 22 atende). A FK de
+// agents.provider_id aponta para providers(id) e não é afetada.
+function upV3(): void {
+  // Defaults de concorrência por tipo ANTES de perder a coluna 'kind':
+  // nuvem -> 3; locais mantêm o valor existente (1).
+  db.exec("UPDATE providers SET max_concurrency = 3 WHERE kind = 'cloud'");
+  for (const column of [
+    "name",
+    "source",
+    "protocol",
+    "kind",
+    "base_url",
+    "api_key",
+    "models",
+    "configured",
+    "created_at",
+    "updated_at",
+  ]) {
+    if (columnExists("providers", column)) {
+      db.exec(`ALTER TABLE providers DROP COLUMN ${column}`);
+    }
+  }
+}
+
 const migrations: Migration[] = [
   {
     version: 1,
@@ -124,6 +151,11 @@ const migrations: Migration[] = [
     version: 2,
     name: "scheduler_chat_v2",
     up: upV2,
+  },
+  {
+    version: 3,
+    name: "providers_metadata_v3",
+    up: upV3,
   },
 ];
 

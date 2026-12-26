@@ -3,12 +3,12 @@ import { Canvas, useFrame, type RootState } from "@react-three/fiber";
 import { OrbitControls } from "@react-three/drei";
 import type { AgentConfig } from "@orq-open/shared";
 import * as THREE from "three";
-import { useOrqStore, type SidecarLifeState } from "../store/useOrqStore";
+import { useOrqStore, type EngineLifeState } from "../store/useOrqStore";
 import { AgentDesk } from "./AgentDesk";
 import { HandoffLines, HANDOFF_LIFETIME_MS } from "./HandoffLine";
 
 // Sala estilo maquete isométrica: piso quadriculado discreto, 2 paredes baixas,
-// plantas low-poly e rack de servidor com LED refletindo o side-car. Cena leve
+// plantas low-poly e rack de servidor com LED refletindo o motor de execução. Cena leve
 // na VRAM: sem sombras, sem pós-processamento, sem HDR; 1 ambient + 1 directional.
 
 export type OfficeControls = ComponentRef<typeof OrbitControls>;
@@ -94,7 +94,7 @@ function useCheckerTexture(): THREE.CanvasTexture {
   }, []);
 }
 
-const LED_STYLE: Record<SidecarLifeState | "unknown", { color: string; speed: number }> = {
+const LED_STYLE: Record<EngineLifeState | "unknown", { color: string; speed: number }> = {
   ready: { color: "#22c55e", speed: 1.6 },
   starting: { color: "#f59e0b", speed: 5 },
   error: { color: "#ef4444", speed: 8 },
@@ -102,8 +102,8 @@ const LED_STYLE: Record<SidecarLifeState | "unknown", { color: string; speed: nu
   unknown: { color: "#334155", speed: 0 },
 };
 
-// Rack de servidor simples: o LED frontal reflete o estado do side-car.
-function ServerRack({ status }: { status: SidecarLifeState | null }) {
+// Rack de servidor simples: o LED frontal reflete o estado do motor de execução.
+function ServerRack({ status }: { status: EngineLifeState | null }) {
   const ledMatRef = useRef<THREE.MeshStandardMaterial>(null);
   const style = LED_STYLE[status ?? "unknown"];
 
@@ -129,7 +129,7 @@ function ServerRack({ status }: { status: SidecarLifeState | null }) {
           <meshStandardMaterial color="#0b1424" flatShading />
         </mesh>
       ))}
-      {/* LED de status do side-car */}
+      {/* LED de status do motor */}
       <mesh position={[0, 1.75, 0.39]}>
         <boxGeometry args={[0.6, 0.07, 0.03]} />
         <meshStandardMaterial
@@ -164,8 +164,8 @@ function Plant({ position }: { position: [number, number, number] }) {
 }
 
 // Sala: piso + 2 paredes baixas + plantas + rack. Memo estático (a rack recebe
-// o status do side-car como prop).
-function Room({ sidecarStatus }: { sidecarStatus: SidecarLifeState | null }) {
+// o status do motor como prop).
+function Room({ engineStatus }: { engineStatus: EngineLifeState | null }) {
   const floorTexture = useCheckerTexture();
   return (
     <group>
@@ -185,7 +185,7 @@ function Room({ sidecarStatus }: { sidecarStatus: SidecarLifeState | null }) {
       </mesh>
       <Plant position={[-7.9, 0, -5.2]} />
       <Plant position={[8.0, 0, 5.9]} />
-      <ServerRack status={sidecarStatus} />
+      <ServerRack status={engineStatus} />
     </group>
   );
 }
@@ -202,7 +202,7 @@ function ControlsStateSaver({ controlsRef }: { controlsRef: RefObject<OfficeCont
 type OfficeSceneProps = {
   agents: AgentConfig[];
   selectedAgentId: string | null;
-  sidecarStatus: SidecarLifeState | null;
+  engineStatus: EngineLifeState | null;
   onSelectAgent: (agentId: string) => void;
   controlsRef: RefObject<OfficeControls | null>;
   onContextLost: (reason: string) => void;
@@ -211,7 +211,7 @@ type OfficeSceneProps = {
 export function OfficeScene({
   agents,
   selectedAgentId,
-  sidecarStatus,
+  engineStatus,
   onSelectAgent,
   controlsRef,
   onContextLost,
@@ -274,7 +274,7 @@ export function OfficeScene({
       <ambientLight intensity={0.6} />
       <directionalLight position={[6, 10, 5]} intensity={1.2} />
 
-      <Room sidecarStatus={sidecarStatus} />
+      <Room engineStatus={engineStatus} />
 
       {placements.map((placement) => {
         const agent = agents.find((candidate) => candidate.id === placement.id);

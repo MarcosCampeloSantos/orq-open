@@ -7,8 +7,8 @@ import { OfficeScene, type OfficeControls } from "../scene/OfficeScene";
 import { WebGLErrorBoundary, isWebGLAvailable } from "../scene/WebGLErrorBoundary";
 import { STATE_COLORS, stateVisual, isActiveState } from "../scene/stateColors";
 
-// Aba Escritório (Etapa 6): escritório 3D low-poly com fallback 2D.
-// - Estado 100% via useOrqStore (snapshot + SSE ao vivo + handoffs + side-car);
+// Aba Escritório: escritório 3D low-poly com fallback 2D.
+// - Estado 100% via useOrqStore (snapshot + SSE ao vivo + handoffs + motor);
 // - clicar em um agente (3D ou 2D) destaca a estação e abre o AgentChatDrawer;
 // - HUD compacta: status ao vivo, legenda de cores, reset de câmera, toggle 3D/2D.
 
@@ -27,8 +27,8 @@ function readStoredMode(): ViewMode {
 export function OfficeTab() {
   const snapshot = useOrqStore((s) => s.snapshot);
   const connection = useOrqStore((s) => s.connection);
-  const sidecarStatus = useOrqStore((s) => s.sidecarStatus);
-  const setSidecarStatus = useOrqStore((s) => s.setSidecarStatus);
+  const engineStatus = useOrqStore((s) => s.engineStatus);
+  const setEngineStatus = useOrqStore((s) => s.setEngineStatus);
 
   const [mode, setMode] = useState<ViewMode>(readStoredMode);
   // Motivo do fallback 2D (WebGL indisponível/perdido/erro de render); null = 3D saudável.
@@ -36,14 +36,14 @@ export function OfficeTab() {
   const [selectedAgentId, setSelectedAgentId] = useState<string | null>(null);
   const controlsRef = useRef<OfficeControls | null>(null);
 
-  // Seed do side-car (o SSE mantém atualizado depois disso).
+  // Seed do motor de execução (o SSE mantém atualizado depois disso).
   useEffect(() => {
     let cancelled = false;
     getJson<ServerStatus>("/api/status")
       .then((status) => {
         if (cancelled) return;
-        setSidecarStatus(
-          status.sidecar.ready ? "ready" : status.sidecar.running ? "starting" : "offline",
+        setEngineStatus(
+          status.engine.ready ? "ready" : status.engine.running ? "starting" : "offline",
         );
       })
       .catch(() => {
@@ -52,7 +52,7 @@ export function OfficeTab() {
     return () => {
       cancelled = true;
     };
-  }, [setSidecarStatus]);
+  }, [setEngineStatus]);
 
   // Sem WebGL (GPU bloqueada/ausente): direto para o plano 2D.
   useEffect(() => {
@@ -98,7 +98,7 @@ export function OfficeTab() {
             <OfficeScene
               agents={agents}
               selectedAgentId={selectedAgentId}
-              sidecarStatus={sidecarStatus}
+              engineStatus={engineStatus}
               onSelectAgent={setSelectedAgentId}
               controlsRef={controlsRef}
               onContextLost={handleContextLost}
@@ -133,16 +133,20 @@ export function OfficeTab() {
             <span
               aria-hidden
               className={`inline-block h-2 w-2 rounded-full ${
-                sidecarStatus === "ready"
+                engineStatus === "ready"
                   ? "bg-emerald-400"
-                  : sidecarStatus === "starting"
+                  : engineStatus === "starting"
                     ? "animate-pulse bg-amber-400"
-                    : sidecarStatus === "error"
+                    : engineStatus === "error"
                       ? "bg-red-400"
                       : "bg-slate-500"
               }`}
             />
-            <span className="text-slate-300">side-car: {sidecarStatus ?? "offline"}</span>
+            <span className="text-slate-300">
+              {engineStatus === "error"
+                ? "Motor de execução indisponível no momento"
+                : `motor: ${engineStatus ?? "offline"}`}
+            </span>
           </span>
           <span className="rounded-full border border-slate-700/70 bg-slate-900/85 px-2.5 py-1 text-slate-300">
             {agents.length} agente(s) · {activeCount} em atividade

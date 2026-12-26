@@ -358,7 +358,7 @@ function NewDemandForm({ onCreated }: { onCreated: () => void }) {
           <input
             value={repoPath}
             onChange={(event) => setRepoPath(event.target.value)}
-            placeholder="vazio = workspace isolado do side-car"
+            placeholder="vazio = workspace isolado do projeto"
             className="mt-1 w-full rounded-md border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100"
           />
         </label>

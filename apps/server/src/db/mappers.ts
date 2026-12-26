@@ -3,30 +3,17 @@ import type {
   AgentState,
   ChatMessage,
   Demand,
-  ProviderKind,
-  ProviderModel,
-  ProviderProtocol,
-  ProviderPublic,
-  ProviderSource,
   Task,
   Workflow,
   WorkflowStep,
 } from "@orq-open/shared";
 
+// v3: providers guarda SOMENTE metadados próprios (catálogo vive na config
+// isolada do motor — ver sidecar/configGenerator.ts e services/modelCatalog.ts).
 export type ProviderRow = {
   id: string;
-  name: string;
-  source: string;
-  protocol: string;
-  kind: string;
-  base_url: string | null;
-  api_key: string | null;
-  models: string;
   max_concurrency: number;
-  configured: number;
   enabled: number;
-  created_at: string;
-  updated_at: string;
 };
 
 export type AgentRow = {
@@ -98,25 +85,6 @@ export type ChatMessageRow = {
 
 function parseJson<T>(value: string): T {
   return JSON.parse(value) as T;
-}
-
-// api_key é lida apenas para derivar hasApiKey; o valor nunca vai para a resposta.
-export function toProviderPublic(row: ProviderRow): ProviderPublic {
-  return {
-    id: row.id,
-    name: row.name,
-    source: row.source as ProviderSource,
-    protocol: row.protocol as ProviderProtocol,
-    kind: row.kind as ProviderKind,
-    baseUrl: row.base_url ?? null,
-    hasApiKey: Boolean(row.api_key),
-    configured: Boolean(row.configured),
-    models: parseJson<ProviderModel[]>(row.models),
-    maxConcurrency: Number(row.max_concurrency),
-    enabled: Boolean(row.enabled),
-    createdAt: row.created_at,
-    updatedAt: row.updated_at,
-  };
 }
 
 export function toAgentConfig(row: AgentRow): AgentConfig {

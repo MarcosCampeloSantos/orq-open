@@ -29,7 +29,7 @@ export function registerEventRoutes(app: FastifyInstance, bus: EventBus): void {
     };
 
     // Snapshot inicial: cliente hidrata sem second round-trip.
-    send({ type: "state.snapshot", payload: buildStateSnapshot() });
+    send({ type: "state.snapshot", payload: await buildStateSnapshot() });
 
     const unsubscribe = bus.addClient(send);
     const heartbeat = setInterval(() => {

@@ -6,7 +6,7 @@ import {
   setChatMessageStatus,
 } from "../db/chat.js";
 import { getDemand } from "../db/demands.js";
-import { getProviderRow } from "../db/providers.js";
+import { getEffectiveMaxConcurrency, getProviderMeta } from "../db/providers.js";
 import {
   getTask,
   listQueuedTasks,
@@ -67,9 +67,12 @@ export function checkAgentRunnable(agent: AgentConfig): string | null {
     return `agente '${agent.id}' sem provider configurado — edite o agente e escolha provider/modelo`;
   if (!agent.modelId)
     return `agente '${agent.id}' sem modelo configurado — edite o agente e escolha um modelo`;
-  const provider = getProviderRow(agent.providerId);
-  if (!provider) return `provider '${agent.providerId}' do agente '${agent.id}' não existe`;
-  if (!provider.enabled) return `provider '${provider.name}' está desabilitado`;
+  // v3: existência/ativação do provider é decidida pelo motor + config
+  // isolada (fonte única); o SQLite só guarda metadados. Sem linha de
+  // metadados = default habilitado (o motor reporta erro na execução se o
+  // provider não existir).
+  const meta = getProviderMeta(agent.providerId);
+  if (meta && !meta.enabled) return `provider '${agent.providerId}' está desabilitado`;
   return null;
 }
 
@@ -500,10 +503,10 @@ export class Scheduler {
   }
 
   // Semáforo por provider: há vaga para um novo turno deste provider?
+  // Concorrência efetiva: linha de metadados ou default por tipo (1 local / 3 nuvem).
   hasProviderCapacity(agent: AgentConfig): boolean {
     if (!agent.providerId) return false;
-    const provider = getProviderRow(agent.providerId);
-    const max = provider?.max_concurrency ?? 1;
+    const max = getEffectiveMaxConcurrency(agent.providerId);
     return (this.providerLoad.get(agent.providerId) ?? 0) < max;
   }
 

@@ -4,7 +4,7 @@ import { delimiter, dirname, join, resolve } from "node:path";
 import { randomBytes } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { OpencodeAdapter } from "../opencode/OpencodeAdapter.js";
-import { writeSidecarConfig } from "./configGenerator.js";
+import { ensureIsolatedConfig, syncAgentsSection } from "./configGenerator.js";
 
 export type BinarySource = "portable" | "env" | "path";
 
@@ -159,12 +159,14 @@ export class SidecarManager {
     this.binarySource = binary.source;
     this.binaryPath = binary.path;
 
-    // Config isolada gerada a partir dos providers 'custom' do SQLite.
+    // Config isolada é a fonte única: cria default SOMENTE se ausente e
+    // espelha a seção "agents" do SQLite (providers são preservados).
     try {
-      const configFile = writeSidecarConfig(this.homeDir);
-      this.logger.info(`config isolada gerada: ${configFile}`);
+      const ensured = ensureIsolatedConfig(this.homeDir);
+      if (ensured.created) this.logger.info(`config isolada criada: ${ensured.path}`);
+      syncAgentsSection(this.homeDir);
     } catch (error) {
-      this.lastError = `falha ao gerar config isolada: ${String(error)}`;
+      this.lastError = `falha ao preparar config isolada: ${String(error)}`;
       this.logger.error(this.lastError);
       return this.status();
     }
@@ -298,20 +300,9 @@ export class SidecarManager {
     return this.buildAdapter(password);
   }
 
-  // Regenera a config isolada sem reiniciar (usada quando o side-car está desligado;
-  // a próxima subida já carrega a config nova).
-  writeConfigOnly(): string {
-    const configFile = writeSidecarConfig(this.homeDir);
-    this.logger.info(`config isolada regenerada: ${configFile}`);
-    return configFile;
-  }
-
-  // Reinício controlado após mudança de provider custom: regenera a config
-  // isolada a partir do SQLite e reinicia o side-car (mata a árvore + sobe de novo).
-  async restartWithConfig(): Promise<SidecarStatus> {
-    this.writeConfigOnly();
-    return this.restart();
-  }
+  // A config isolada é fonte única com hot-reload do motor: mutações de
+  // modelos (rotas /api/models) não exigem restart. Mantém-se apenas o
+  // restart manual (/api/sidecar/restart) para recuperação de falhas.
 
   // Mata a árvore de processos: taskkill /PID <pid> /T /F no wrapper do spawn
   // E no processo real reportado por /api/info (ele se desacopla da árvore).

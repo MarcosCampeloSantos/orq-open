@@ -5,25 +5,27 @@ import { buildStateSnapshot } from "../db/state.js";
 import type { SidecarManager } from "../sidecar/SidecarManager.js";
 
 export function registerStateRoutes(app: FastifyInstance, manager: SidecarManager): void {
-  // Providers sempre como ProviderPublic (nunca inclui apiKey).
+  // Providers sempre como ProviderPublic (nunca inclui apiKey); v3: construídos
+  // de motor + config isolada + metadados (db/state.ts -> services/modelCatalog.ts).
   app.get("/api/state", async () => buildStateSnapshot());
 
-  // Resumo de saúde para a aba Status: Fastify + side-car (sem paths internos
-  // nem senha) + contagens. Detalhes do side-car ficam em /api/sidecar/status.
+  // Resumo de saúde para a UI: Fastify + motor de execução (sem paths internos
+  // nem senha) + contagens. Detalhes do motor ficam em /api/sidecar/status.
   app.get("/api/status", async (): Promise<ServerStatus> => {
-    const sidecar = manager.status();
+    const engine = manager.status();
+    const snapshot = await buildStateSnapshot();
     return {
       app: { name: APP_NAME, schemaVersion: SCHEMA_VERSION },
       server: { ok: true, uptimeSec: Math.round(process.uptime()) },
-      sidecar: {
-        running: sidecar.running,
-        ready: sidecar.ready,
-        version: sidecar.version,
-        pid: sidecar.pid,
-        lastError: sidecar.lastError,
+      engine: {
+        running: engine.running,
+        ready: engine.ready,
+        version: engine.version,
+        pid: engine.pid,
+        lastError: engine.lastError,
       },
       counts: {
-        providers: countTable("providers"),
+        providers: snapshot.providers.length,
         agents: countTable("agents"),
         demands: countTable("demands"),
         tasks: countTable("tasks"),

@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-// Resumo de saúde para a aba Status: Fastify + side-car (sem paths internos nem senha).
+// Resumo de saúde: Fastify + motor de execução (sem paths internos nem senha).
 export const serverStatusSchema = z.object({
   app: z.object({
     name: z.string(),
@@ -10,7 +10,7 @@ export const serverStatusSchema = z.object({
     ok: z.literal(true),
     uptimeSec: z.number().nonnegative(),
   }),
-  sidecar: z.object({
+  engine: z.object({
     running: z.boolean(),
     ready: z.boolean(),
     version: z.string().nullable(),

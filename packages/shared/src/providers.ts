@@ -24,6 +24,8 @@ export const providerModelSchema = z.object({
 export type ProviderModel = z.infer<typeof providerModelSchema>;
 
 // Resposta pública de provider: nunca inclui apiKey (apenas hasApiKey).
+// createdAt/updatedAt são opcionais: providers vêm do motor de execução
+// (fonte única), que não expõe timestamps de criação.
 export const providerPublicSchema = z.object({
   id: z.string(),
   name: z.string(),
@@ -36,8 +38,8 @@ export const providerPublicSchema = z.object({
   models: z.array(providerModelSchema),
   maxConcurrency: z.number().int().positive(),
   enabled: z.boolean(),
-  createdAt: z.string(),
-  updatedAt: z.string(),
+  createdAt: z.string().optional(),
+  updatedAt: z.string().optional(),
 });
 export type ProviderPublic = z.infer<typeof providerPublicSchema>;
 

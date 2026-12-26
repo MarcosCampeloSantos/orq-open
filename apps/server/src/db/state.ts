@@ -3,22 +3,18 @@ import {
   SCHEMA_VERSION,
   type AppStateSnapshot,
 } from "@orq-open/shared";
+import { listProviderPublic } from "../services/modelCatalog.js";
 import { queryAll } from "./index.js";
 import {
   toAgentConfig,
   toDemand,
-  toProviderPublic,
   toTask,
   toWorkflow,
   type AgentRow,
   type DemandRow,
-  type ProviderRow,
   type TaskRow,
   type WorkflowRow,
 } from "./mappers.js";
-
-const PROVIDER_COLUMNS = `id, name, source, protocol, kind, base_url, api_key, models,
-  max_concurrency, configured, enabled, created_at, updated_at`;
 
 const AGENT_COLUMNS = `id, name, role_title, system_prompt, provider_id, model_id, reasoning_effort,
   allowed_tools, can_write_memory, desk_x, desk_y, desk_z, enabled, active_session_id, state,
@@ -31,13 +27,14 @@ const DEMAND_COLUMNS = "id, title, description, status, workflow_id, repo_path, 
 const TASK_COLUMNS = `id, demand_id, step_key, agent_id, status, result, priority, feedback,
   started_at, finished_at, error_message, created_at, updated_at`;
 
-export function buildStateSnapshot(): AppStateSnapshot {
+// v3: providers NÃO vêm mais do SQLite — a fonte única é a config isolada do
+// motor + catálogo carregado + metadados próprios (services/modelCatalog.ts).
+// Motor offline -> último snapshot bom (cache do modelCatalog) ou lista vazia.
+export async function buildStateSnapshot(): Promise<AppStateSnapshot> {
   return {
     appName: APP_NAME,
     schemaVersion: SCHEMA_VERSION,
-    providers: queryAll<ProviderRow>(`SELECT ${PROVIDER_COLUMNS} FROM providers ORDER BY rowid`).map(
-      toProviderPublic,
-    ),
+    providers: await listProviderPublic(),
     agents: queryAll<AgentRow>(`SELECT ${AGENT_COLUMNS} FROM agents ORDER BY rowid`).map(
       toAgentConfig,
     ),

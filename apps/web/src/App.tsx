@@ -2,19 +2,17 @@ import { useEffect, useState } from "react";
 import { APP_NAME } from "@orq-open/shared";
 import { AgentsTab } from "./components/AgentsTab";
 import { DemandsTab } from "./components/DemandsTab";
+import { ModelsTab } from "./components/ModelsTab";
 import { OfficeTab } from "./components/OfficeTab";
-import { ProvidersTab } from "./components/ProvidersTab";
-import { StatusTab } from "./components/StatusTab";
 import { useOrqStore } from "./store/useOrqStore";
 
-export type TabId = "escritorio" | "demandas" | "agentes" | "provedores" | "status";
+export type TabId = "escritorio" | "demandas" | "agentes" | "modelos";
 
 const TABS: { id: TabId; label: string; icon: string }[] = [
   { id: "escritorio", label: "Escritório", icon: "▦" },
   { id: "demandas", label: "Demandas", icon: "☰" },
   { id: "agentes", label: "Agentes", icon: "◉" },
-  { id: "provedores", label: "Provedores", icon: "⚡" },
-  { id: "status", label: "Status", icon: "♥" },
+  { id: "modelos", label: "Modelos", icon: "⚙" },
 ];
 
 export default function App() {
@@ -78,7 +76,6 @@ export default function App() {
                   : "desconectado (tentando de novo)"}
             </span>
           </div>
-          <p className="mt-1">v0.1.0 — Etapa 5</p>
         </div>
       </aside>
 
@@ -87,8 +84,7 @@ export default function App() {
         {tab === "escritorio" && <OfficeTab />}
         {tab === "demandas" && <DemandsTab />}
         {tab === "agentes" && <AgentsTab />}
-        {tab === "provedores" && <ProvidersTab />}
-        {tab === "status" && <StatusTab />}
+        {tab === "modelos" && <ModelsTab />}
       </main>
     </div>
   );

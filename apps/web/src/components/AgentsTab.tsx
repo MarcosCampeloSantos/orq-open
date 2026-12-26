@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import type { AgentConfig, ProviderPublic } from "@orq-open/shared";
 import { patchJson } from "../api";
 import { AgentChatDrawer } from "../features/chat/AgentChatDrawer";
@@ -196,20 +196,17 @@ function AgentEditor({
   const [saveError, setSaveError] = useState<string | null>(null);
 
   const provider = providers.find((candidate) => candidate.id === providerId) ?? null;
-  const model = provider?.models.find((candidate) => candidate.id === modelId) ?? null;
+  const availableModels = provider?.models ?? [];
+  const model = availableModels.find((candidate) => candidate.id === modelId) ?? null;
+  // Avisos: valor salvo que não existe mais na fonte única (provedor/modelo
+  // removido). O select mantém o valor salvo como opção extra para não mascarar
+  // a necessidade de correção.
+  const providerMissing = providerId !== "" && !provider;
+  const modelMissing = modelId !== "" && !model;
 
-  // Seletores encadeados: trocar de provedor limpa modelo/reasoning;
-  // trocar de modelo limpa reasoning.
-  useEffect(() => {
-    setModelId("");
-    setReasoningEffort("");
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [providerId]);
-
-  useEffect(() => {
-    setReasoningEffort("");
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [modelId]);
+  // Seletores encadeados: a limpeza é feita no onChange (nunca em efeito de
+  // montagem — um efeito na montagem zerava o modelo/reasoning salvos do
+  // agente ao abrir o editor).
 
   async function save() {
     setSaving(true);
@@ -280,10 +277,17 @@ function AgentEditor({
           Provedor
           <select
             value={providerId}
-            onChange={(event) => setProviderId(event.target.value)}
+            onChange={(event) => {
+              setProviderId(event.target.value);
+              setModelId("");
+              setReasoningEffort("");
+            }}
             className="mt-1 w-full rounded-md border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100"
           >
             <option value="">— nenhum —</option>
+            {providerMissing && (
+              <option value={providerId}>{providerId} (não existe mais)</option>
+            )}
             {providers.map((candidate) => (
               <option key={candidate.id} value={candidate.id}>
                 {candidate.name} ({candidate.id})
@@ -295,12 +299,16 @@ function AgentEditor({
           Modelo
           <select
             value={modelId}
-            onChange={(event) => setModelId(event.target.value)}
+            onChange={(event) => {
+              setModelId(event.target.value);
+              setReasoningEffort("");
+            }}
             disabled={!provider}
             className="mt-1 w-full rounded-md border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 disabled:opacity-50"
           >
             <option value="">— nenhum —</option>
-            {(provider?.models ?? []).map((candidate) => (
+            {modelMissing && <option value={modelId}>{modelId} (não existe mais)</option>}
+            {availableModels.map((candidate) => (
               <option key={candidate.id} value={candidate.id}>
                 {candidate.name}
               </option>
@@ -324,6 +332,21 @@ function AgentEditor({
           </select>
         </label>
       </div>
+
+      {(providerMissing || modelMissing) && (
+        <div className="mt-3 space-y-1 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-300">
+          {providerMissing && (
+            <p>
+              O provedor '{providerId}' não existe mais — escolha outro ou salve como "nenhum".
+            </p>
+          )}
+          {modelMissing && (
+            <p>
+              O modelo '{modelId}' não existe mais — escolha outro ou salve como "nenhum".
+            </p>
+          )}
+        </div>
+      )}
 
       <div className="mt-4 flex flex-wrap items-center gap-4 text-xs text-slate-300">
         <label className="flex items-center gap-2">
