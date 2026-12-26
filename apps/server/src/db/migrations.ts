@@ -70,6 +70,41 @@ function upV3(): void {
   }
 }
 
+// v4: limites manuais de contexto/saída por modelo (metadados próprios do
+// app). O valor efetivo vive na config isolada (providers.<id>.models.<id>
+// .limit.{context,output}); esta tabela registra apenas o que o usuário
+// configurou à mão — o refresh não sobrescreve o contexto desses modelos
+// ("manual vence"). NULL = sem override manual (valor vem do cadastro/endpoint).
+function upV4(): void {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS model_limits (
+      provider_id TEXT NOT NULL,
+      model_id TEXT NOT NULL,
+      context_limit INTEGER,
+      output_limit INTEGER,
+      PRIMARY KEY (provider_id, model_id)
+    );
+  `);
+}
+
+// v5: verificação de acesso por modelo (sonda mínima — a listagem pública de
+// modelos não filtra por conta; só a requisição de uso revela: 402 saldo,
+// 429 cota, 401/403 permissão). Status: ok | blocked | unknown. A UI marca em
+// vermelho os bloqueados ("a conta atual não pode usar").
+function upV5(): void {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS model_access (
+      provider_id TEXT NOT NULL,
+      model_id TEXT NOT NULL,
+      status TEXT NOT NULL,
+      reason TEXT,
+      detail TEXT,
+      checked_at TEXT NOT NULL,
+      PRIMARY KEY (provider_id, model_id)
+    );
+  `);
+}
+
 const migrations: Migration[] = [
   {
     version: 1,
@@ -156,6 +191,16 @@ const migrations: Migration[] = [
     version: 3,
     name: "providers_metadata_v3",
     up: upV3,
+  },
+  {
+    version: 4,
+    name: "model_limits_v4",
+    up: upV4,
+  },
+  {
+    version: 5,
+    name: "model_access_v5",
+    up: upV5,
   },
 ];
 

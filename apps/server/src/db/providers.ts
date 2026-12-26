@@ -76,13 +76,4 @@ export function clearAgentsReferencingProvider(providerId: string): number {
   return Number(result.changes);
 }
 
-// Limpa apenas modelo/effort dos agentes que usavam um modelo específico do
-// provider (o provider continua válido). Devolve quantos foram afetados.
-export function clearAgentsUsingModel(providerId: string, modelId: string): number {
-  const result = queryRun(
-    `UPDATE agents SET model_id = NULL, reasoning_effort = NULL WHERE provider_id = ? AND model_id = ?`,
-    providerId,
-    modelId,
-  );
-  return Number(result.changes);
-}
+

@@ -1,34 +1,15 @@
 import { useState } from "react";
+import { toast } from "sonner";
 import type { AgentConfig, ProviderPublic } from "@orq-open/shared";
 import { patchJson } from "../api";
 import { AgentChatDrawer } from "../features/chat/AgentChatDrawer";
 import { useOrqStore } from "../store/useOrqStore";
 import { ErrorPanel, Placeholder } from "./OfficeTab";
+import { AGENT_STATE_LABELS, AGENT_STATE_TONES } from "./agentState";
+import { Alert, Badge } from "./ui";
 
 // Agentes: cards dos 6 agentes padrão + editor com seletores encadeados
 // Provedor -> Modelo -> Reasoning. Badge de estado vivo (SSE) + chat direto.
-
-const STATE_LABELS: Record<string, string> = {
-  idle: "ocioso",
-  queued: "na fila",
-  thinking: "pensando",
-  coding: "codando",
-  waiting_approval: "aprovação",
-  blocked: "bloqueado",
-  error: "erro",
-  handoff: "handoff",
-};
-
-const STATE_STYLES: Record<string, string> = {
-  idle: "bg-slate-700/40 text-slate-300",
-  queued: "bg-slate-500/15 text-slate-300",
-  thinking: "bg-cyan-500/15 text-cyan-300",
-  coding: "bg-violet-500/15 text-violet-300",
-  waiting_approval: "bg-amber-500/15 text-amber-300",
-  blocked: "bg-orange-500/15 text-orange-300",
-  error: "bg-red-500/15 text-red-300",
-  handoff: "bg-indigo-500/15 text-indigo-300",
-};
 
 export function AgentsTab() {
   const snapshot = useOrqStore((s) => s.snapshot);
@@ -124,21 +105,12 @@ function AgentCard({
       <div className="flex items-center justify-between gap-2">
         <p className="text-sm font-semibold">{agent.name}</p>
         <div className="flex items-center gap-1.5">
-          <span
-            className={`rounded-full px-2 py-0.5 text-[10px] ${
-              STATE_STYLES[agent.state] ?? STATE_STYLES.idle
-            }`}
-            title={agent.stateMessage ?? undefined}
-          >
-            {STATE_LABELS[agent.state] ?? agent.state}
-          </span>
-          <span
-            className={`rounded-full px-2 py-0.5 text-[10px] ${
-              agent.enabled ? "bg-emerald-500/15 text-emerald-300" : "bg-slate-700/40 text-slate-400"
-            }`}
-          >
+          <Badge tone={AGENT_STATE_TONES[agent.state] ?? "neutral"} dot title={agent.stateMessage ?? undefined}>
+            {AGENT_STATE_LABELS[agent.state] ?? agent.state}
+          </Badge>
+          <Badge tone={agent.enabled ? "success" : "neutral"}>
             {agent.enabled ? "ativo" : "inativo"}
-          </span>
+          </Badge>
         </div>
       </div>
       <p className="text-xs text-slate-400">{agent.roleTitle}</p>
@@ -164,7 +136,7 @@ function AgentCard({
             event.stopPropagation();
             onChat();
           }}
-          className="rounded-md border border-indigo-500/40 bg-indigo-500/10 px-2.5 py-1 text-[11px] font-semibold text-indigo-300 hover:bg-indigo-500/20"
+          className="rounded-md border border-indigo-400/25 bg-indigo-400/10 px-2.5 py-1 text-[11px] font-semibold text-indigo-300/90 hover:bg-indigo-400/15"
         >
           Conversar
         </button>
@@ -193,7 +165,6 @@ function AgentEditor({
   const [enabled, setEnabled] = useState(agent.enabled);
   const [canWriteMemory, setCanWriteMemory] = useState(agent.canWriteMemory);
   const [saving, setSaving] = useState(false);
-  const [saveError, setSaveError] = useState<string | null>(null);
 
   const provider = providers.find((candidate) => candidate.id === providerId) ?? null;
   const availableModels = provider?.models ?? [];
@@ -203,6 +174,12 @@ function AgentEditor({
   // a necessidade de correção.
   const providerMissing = providerId !== "" && !provider;
   const modelMissing = modelId !== "" && !model;
+  // Esforços de raciocínio: o select mostra exatamente os reais do modelo
+  // (variants da config isolada); aviso discreto se o valor salvo do agente
+  // não está mais entre eles (modelo trocado ou endpoint mudou os suportados).
+  const availableEfforts = model?.reasoningEfforts ?? [];
+  const effortMissing =
+    reasoningEffort !== "" && model !== null && !availableEfforts.includes(reasoningEffort);
 
   // Seletores encadeados: a limpeza é feita no onChange (nunca em efeito de
   // montagem — um efeito na montagem zerava o modelo/reasoning salvos do
@@ -210,7 +187,6 @@ function AgentEditor({
 
   async function save() {
     setSaving(true);
-    setSaveError(null);
     try {
       await patchJson<AgentConfig>(`/api/agents/${agent.id}`, {
         name,
@@ -222,9 +198,10 @@ function AgentEditor({
         enabled,
         canWriteMemory,
       });
+      toast.success("alterações salvas");
       onSaved();
     } catch (err) {
-      setSaveError(err instanceof Error ? err.message : String(err));
+      toast.error(err instanceof Error ? err.message : String(err));
     } finally {
       setSaving(false);
     }
@@ -324,7 +301,7 @@ function AgentEditor({
             className="mt-1 w-full rounded-md border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 disabled:opacity-50"
           >
             <option value="">— nenhum —</option>
-            {(model?.reasoningEfforts ?? []).map((effort) => (
+            {availableEfforts.map((effort) => (
               <option key={effort} value={effort}>
                 {effort}
               </option>
@@ -333,19 +310,28 @@ function AgentEditor({
         </label>
       </div>
 
+      {effortMissing && (
+        <p className="mt-2 text-[11px] text-amber-300/80">
+          O reasoning salvo ('{reasoningEffort}') não está mais entre os valores suportados pelo
+          modelo — escolha outro ou salve como "nenhum".
+        </p>
+      )}
+
       {(providerMissing || modelMissing) && (
-        <div className="mt-3 space-y-1 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-300">
-          {providerMissing && (
-            <p>
-              O provedor '{providerId}' não existe mais — escolha outro ou salve como "nenhum".
-            </p>
-          )}
-          {modelMissing && (
-            <p>
-              O modelo '{modelId}' não existe mais — escolha outro ou salve como "nenhum".
-            </p>
-          )}
-        </div>
+        <Alert tone="warning" className="mt-3">
+          <div className="space-y-1">
+            {providerMissing && (
+              <p>
+                O provedor '{providerId}' não existe mais — escolha outro ou salve como "nenhum".
+              </p>
+            )}
+            {modelMissing && (
+              <p>
+                O modelo '{modelId}' não existe mais — escolha outro ou salve como "nenhum".
+              </p>
+            )}
+          </div>
+        </Alert>
       )}
 
       <div className="mt-4 flex flex-wrap items-center gap-4 text-xs text-slate-300">
@@ -366,12 +352,6 @@ function AgentEditor({
           pode gravar memória
         </label>
       </div>
-
-      {saveError && (
-        <p className="mt-3 rounded-md border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs text-red-300">
-          {saveError}
-        </p>
-      )}
 
       <div className="mt-4 flex justify-end">
         <button

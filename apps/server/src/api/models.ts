@@ -2,42 +2,47 @@ import {
   connectIntegrationInputSchema,
   createCustomModelInputSchema,
   testModelInputSchema,
-  updateModelInputSchema,
+  updateModelLimitsInputSchema,
   updateModelProviderInputSchema,
   type CreateCustomModelInput,
-  type UpdateModelInput,
+  type UpdateModelLimitsInput,
   type UpdateModelProviderInput,
 } from "@orq-open/shared";
 import type { FastifyInstance, FastifyReply } from "fastify";
 import {
   clearAgentsReferencingProvider,
-  clearAgentsUsingModel,
   deleteProviderMeta,
   ensureProviderMeta,
   getProviderMeta,
 } from "../db/providers.js";
+import { deleteModelLimits, upsertModelLimit } from "../db/modelLimits.js";
+import { deleteModelAccess } from "../db/modelAccess.js";
 import {
   catalogQuery,
+  cancelOauthAttempt,
   connectIntegration,
   disconnectIntegration,
   engineAdapter,
+  getOauthAttemptStatus,
   isolatedHome,
   listModelCards,
+  refreshLocalCustomProviders,
   resolveProviderTarget,
+  startIntegrationOauth,
   testConnectivity,
 } from "../services/modelCatalog.js";
+import { getAccessProgress, startModelAccessCheck } from "../services/modelAccess.js";
 import {
   discoveredModelEntry,
   protocolToPackage,
   readIsolatedConfig,
-  removeModelEntry,
   removeProviderEntry,
   upsertProviderEntry,
   writeIsolatedConfig,
   type EncodedProvider,
 } from "../sidecar/configGenerator.js";
 
-// Rotas da aba Modelos: fonte única = config isolada do motor + catálogo
+// Rotas da aba Providers: fonte única = config isolada do motor + catálogo
 // carregado pelo motor + metadados próprios no SQLite (max_concurrency/enabled).
 // Mutações apenas escrevem no arquivo isolado — o motor faz hot-reload em
 // ~1,5s (verificado empiricamente); NENHUMA rota reinicia o motor.
@@ -82,8 +87,10 @@ function uniqueCustomId(base: string): string {
 }
 
 // POST /api/models/custom — também reutilizado pelo alias POST /api/providers.
-// Sem modelIds explícitos: descobre via teste de connectivity (timeout 5s);
-// falha ou nada descoberto -> 422.
+// 100% automático: teste de connectivity (timeout 5s) -> descobre os modelos
+// em <baseUrl>/models -> registra TODOS com os detalhes reais do endpoint
+// (nome/saída/imagem/reasoning via discoveredModelEntry). Falha ou nada
+// descoberto -> 422. Sem seleção/detalhes manuais.
 export async function createCustomProvider(
   input: CreateCustomModelInput,
 ): Promise<Outcome<{ id: string; models: string[] }>> {
@@ -95,20 +102,16 @@ export async function createCustomProvider(
     return { status: 409, error: `provider '${id}' já existe` };
   }
 
-  let modelIds = input.modelIds ?? [];
-  if (modelIds.length === 0) {
-    const probe = await testConnectivity({
-      baseUrl: input.baseUrl,
-      apiKey: input.apiKey,
-      protocol: input.protocol,
-    });
-    if (!probe.ok) {
-      return { status: 422, error: `não foi possível descobrir modelos: ${probe.error ?? "erro desconhecido"}` };
-    }
-    if (probe.discoveredModels.length === 0) {
-      return { status: 422, error: "conectividade OK, mas nenhum modelo descoberto em <baseUrl>/models" };
-    }
-    modelIds = probe.discoveredModels;
+  const probe = await testConnectivity({
+    baseUrl: input.baseUrl,
+    apiKey: input.apiKey,
+    protocol: input.protocol,
+  });
+  if (!probe.ok) {
+    return { status: 422, error: `não foi possível descobrir modelos: ${probe.error ?? "erro desconhecido"}` };
+  }
+  if (probe.discoveredModels.length === 0) {
+    return { status: 422, error: "conectividade OK, mas nenhum modelo descoberto em <baseUrl>/models" };
   }
 
   const settings: Record<string, string> = { baseURL: input.baseUrl };
@@ -117,12 +120,20 @@ export async function createCustomProvider(
     package: protocolToPackage(input.protocol ?? "openai-compatible"),
     name: input.name ?? id,
     settings,
-    models: Object.fromEntries(modelIds.map((modelId) => [modelId, discoveredModelEntry(modelId)])),
+    models: Object.fromEntries(
+      probe.discoveredModels.map((modelId) => [
+        modelId,
+        discoveredModelEntry(
+          modelId,
+          probe.discoveredModelDetails?.find((detail) => detail.id === modelId),
+        ),
+      ]),
+    ),
   };
   upsertProviderEntry(home, id, entry);
   ensureProviderMeta(id);
 
-  return { ok: true, value: { id, models: modelIds } };
+  return { ok: true, value: { id, models: probe.discoveredModels } };
 }
 
 // PATCH /api/models/:providerId — metadados SQLite (qualquer provider) +
@@ -182,62 +193,9 @@ export async function updateProviderConfig(
   return { ok: true };
 }
 
-// PATCH /api/models/:providerId/:modelId — edição de um modelo custom.
-export function updateCustomModel(
-  providerId: string,
-  modelId: string,
-  input: UpdateModelInput,
-): SimpleOutcome {
-  const home = isolatedHome();
-  const doc = readIsolatedConfig(home);
-  const entry = doc?.providers?.[providerId];
-  const model = entry?.models?.[modelId];
-  if (!entry || !model) {
-    return {
-      status: 404,
-      error: `modelo '${modelId}' do provider '${providerId}' não encontrado (apenas modelos custom são editáveis)`,
-    };
-  }
-
-  if (input.name !== undefined) model.name = input.name;
-  if (input.limit?.context !== undefined || input.limit?.output !== undefined) {
-    model.limit = {
-      context: input.limit?.context ?? model.limit.context,
-      output: input.limit?.output ?? model.limit.output,
-    };
-  }
-  if (input.capabilities?.input !== undefined) {
-    model.capabilities = { ...model.capabilities, input: input.capabilities.input };
-  }
-
-  writeIsolatedConfig(home, doc!);
-  return { ok: true };
-}
-
-// DELETE /api/models/:providerId/:modelId — remove o modelo do arquivo; se era
-// o último, o provider sai junto. Agentes que usavam o modelo/provider são limpos.
-export function deleteCustomModel(
-  providerId: string,
-  modelId: string,
-): Outcome<{ providerRemoved: boolean; affectedAgents: number }> {
-  const home = isolatedHome();
-  const result = removeModelEntry(home, providerId, modelId);
-  if (result === "not-found") {
-    return {
-      status: 404,
-      error: `modelo '${modelId}' do provider '${providerId}' não encontrado (apenas modelos custom são removíveis)`,
-    };
-  }
-  if (result === "provider-empty") {
-    const affectedAgents = clearAgentsReferencingProvider(providerId);
-    deleteProviderMeta(providerId);
-    return { ok: true, value: { providerRemoved: true, affectedAgents } };
-  }
-  const affectedAgents = clearAgentsUsingModel(providerId, modelId);
-  return { ok: true, value: { providerRemoved: false, affectedAgents } };
-}
-
 // DELETE /api/models/:providerId — remove o provider custom inteiro.
+// (Não há remoção por modelo: os modelos são gerenciados pelo endpoint —
+// o refresh os traz de volta; a exclusão estável é a do provider.)
 export function deleteCustomProvider(
   providerId: string,
 ): Outcome<{ affectedAgents: number }> {
@@ -256,12 +214,56 @@ export function deleteCustomProvider(
   removeProviderEntry(home, providerId);
   const affectedAgents = clearAgentsReferencingProvider(providerId);
   deleteProviderMeta(providerId);
+  deleteModelLimits(providerId);
+  deleteModelAccess(providerId);
   return { ok: true, value: { affectedAgents } };
 }
 
+// PATCH /api/models/:providerId/:modelId — configuração manual do tamanho do
+// contexto e da saída. Grava os limites na config isolada (o arquivo é a fonte
+// efetiva; hot-reload ~1,5s) e registra o override no SQLite para o refresh
+// não sobrescrever o contexto ("manual vence"). Modelos novos continuam
+// sendo registrados com os defaults do endpoint.
+export function updateModelLimits(
+  providerId: string,
+  modelId: string,
+  input: UpdateModelLimitsInput,
+): SimpleOutcome {
+  const home = isolatedHome();
+  const doc = readIsolatedConfig(home);
+  const entry = doc?.providers?.[providerId];
+  const encoded = entry?.models?.[modelId];
+  if (!entry || !doc || !encoded) {
+    return {
+      status: 404,
+      error: `modelo '${modelId}' do provider '${providerId}' não encontrado`,
+    };
+  }
+  const updated = {
+    ...encoded,
+    limit: { ...encoded.limit, context: input.contextLimit, output: input.outputLimit },
+  };
+  doc.providers = {
+    ...doc.providers,
+    [providerId]: { ...entry, models: { ...entry.models, [modelId]: updated } },
+  };
+  writeIsolatedConfig(home, doc);
+  upsertModelLimit(providerId, modelId, input);
+  return { ok: true };
+}
+
 export function registerModelRoutes(app: FastifyInstance): void {
-  // Cards da aba Modelos (fonte única: motor + config isolada + metadados).
-  app.get("/api/models", async () => listModelCards());
+  // Cards da aba Providers (fonte única: motor + config isolada + metadados).
+  // Antes de montar os cards, refresh best-effort dos providers locais
+  // (cooldown 20s por provider; erros não afetam a resposta).
+  app.get("/api/models", async () => {
+    await refreshLocalCustomProviders().catch(() => undefined);
+    return listModelCards();
+  });
+
+  // Refresh manual dos providers locais (botão "Atualizar" da UI): ignora o
+  // cooldown. Nunca reinicia o motor — o hot-reload do arquivo cuida disso.
+  app.post("/api/models/refresh", async () => refreshLocalCustomProviders({ bypassCooldown: true }));
 
   // Catálogo de integrações com busca (q) e limite (máx. 500).
   app.get<{ Querystring: { q?: string; limit?: string } }>(
@@ -294,25 +296,20 @@ export function registerModelRoutes(app: FastifyInstance): void {
     },
   );
 
-  // Edição de um modelo custom (name/limit/capabilities).
+  // Configuração manual do contexto/saída de um modelo (custom). Manual vence:
+  // o refresh não sobrescreve o contexto de modelos configurados.
   app.patch<{ Params: { providerId: string; modelId: string } }>(
     "/api/models/:providerId/:modelId",
     async (request, reply) => {
-      const parsed = updateModelInputSchema.safeParse(request.body ?? {});
+      const parsed = updateModelLimitsInputSchema.safeParse(request.body ?? {});
       if (!parsed.success) return invalidPayload(reply, parsed.error);
-      const outcome = updateCustomModel(request.params.providerId, request.params.modelId, parsed.data);
+      const outcome = updateModelLimits(
+        request.params.providerId,
+        request.params.modelId,
+        parsed.data,
+      );
       if ("status" in outcome) return reply.code(outcome.status).send({ error: outcome.error });
       return { ok: true as const };
-    },
-  );
-
-  // Remoção de modelo: limpa agentes que o usavam; último modelo remove o provider.
-  app.delete<{ Params: { providerId: string; modelId: string } }>(
-    "/api/models/:providerId/:modelId",
-    async (request, reply) => {
-      const outcome = deleteCustomModel(request.params.providerId, request.params.modelId);
-      if ("status" in outcome) return reply.code(outcome.status).send({ error: outcome.error });
-      return { removed: true as const, ...outcome.value };
     },
   );
 
@@ -352,18 +349,68 @@ export function registerModelRoutes(app: FastifyInstance): void {
     },
   );
 
+  // Login por conta (device flow) de integração: inicia a tentativa — o motor
+  // devolve url + instruções para o usuário autorizar no navegador (o motor
+  // consulta o provedor sozinho, mode "auto"). A UI acompanha o status por
+  // polling e pode cancelar a tentativa. Nenhum segredo passa por aqui.
+  app.post<{ Params: { integrationId: string } }>(
+    "/api/models/oauth/:integrationId/start",
+    async (request, reply) => {
+      const outcome = await startIntegrationOauth(request.params.integrationId);
+      if ("status" in outcome) return reply.code(outcome.status).send({ error: outcome.error });
+      return outcome.attempt;
+    },
+  );
+
+  app.get<{ Params: { integrationId: string; attemptId: string } }>(
+    "/api/models/oauth/:integrationId/:attemptId",
+    async (request, reply) => {
+      const outcome = await getOauthAttemptStatus(request.params.integrationId, request.params.attemptId);
+      if ("status" in outcome) return reply.code(outcome.status).send({ error: outcome.error });
+      return outcome.attemptStatus;
+    },
+  );
+
+  app.delete<{ Params: { integrationId: string; attemptId: string } }>(
+    "/api/models/oauth/:integrationId/:attemptId",
+    async (request, reply) => {
+      const outcome = await cancelOauthAttempt(request.params.integrationId, request.params.attemptId);
+      if ("status" in outcome) return reply.code(outcome.status).send({ error: outcome.error });
+      return { ok: true as const };
+    },
+  );
+
+  // Verificação de acesso (provider custom): sonda cada modelo com uma
+  // requisição mínima e marca (SQLite) os que a conta atual não pode usar —
+  // a UI exibe informativo em vermelho. POST inicia (assíncrono); GET acompanha
+  // o progresso. Builtins ficam de fora (motor curva os modelos por credencial).
+  app.post<{ Params: { providerId: string } }>(
+    "/api/models/:providerId/check-access",
+    async (request, reply) => {
+      const outcome = await startModelAccessCheck(request.params.providerId);
+      if ("status" in outcome) return reply.code(outcome.status).send({ error: outcome.error });
+      return { started: true as const, total: outcome.total };
+    },
+  );
+
+  app.get<{ Params: { providerId: string } }>(
+    "/api/models/:providerId/check-access",
+    async (request) => getAccessProgress(request.params.providerId),
+  );
+
   // Teste de connectivity (timeout 5s): {} -> saúde do motor; { providerId } ->
-  // resolve baseUrl na config isolada; { baseUrl, apiKey? } -> URL crua (form custom).
+  // resolve baseUrl na config isolada (custom) ou no motor (integração/builtin);
+  // { baseUrl, apiKey? } -> URL crua (form custom).
   app.post("/api/models/test", async (request, reply) => {
     const parsed = testModelInputSchema.safeParse(request.body ?? {});
     if (!parsed.success) return invalidPayload(reply, parsed.error);
     const input = parsed.data;
 
     if (input.providerId) {
-      const target = resolveProviderTarget(input.providerId);
+      const target = await resolveProviderTarget(input.providerId);
       if (!target) {
         return reply.code(404).send({
-          error: `provider '${input.providerId}' não encontrado para teste (providers de integração não expõem baseUrl)`,
+          error: `provider '${input.providerId}' não encontrado para teste`,
         });
       }
       return await testConnectivity(target);

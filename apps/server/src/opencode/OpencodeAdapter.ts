@@ -81,6 +81,28 @@ export type SidecarIntegrationInfo = {
   connections: SidecarIntegrationConnection[];
 };
 
+// Tentativa de login por conta (device flow) — POST /api/integration/{id}/
+// connect/oauth. `url` + `instructions` vão para o usuário autorizar no
+// navegador; mode "auto" = o motor consulta o provedor sozinho até resolver.
+export type SidecarOauthAttempt = {
+  attemptID: string;
+  url: string;
+  instructions?: string;
+  mode?: string;
+  paste?: boolean;
+  notice?: string;
+  time?: { created?: number; expires?: number };
+} & Record<string, unknown>;
+
+// Integration.AttemptStatus — status da tentativa enquanto o usuário autoriza
+// no navegador (pendente | concluída | falhou | expirada; o schema do motor é
+// um union por status, mantemos `string` para não rejeitar estados novos).
+export type SidecarOauthAttemptStatus = {
+  status: string;
+  message?: string;
+  time?: { created?: number; expires?: number };
+} & Record<string, unknown>;
+
 // Credential.Entry — o schema real traz 'value' (o segredo); o adapter
 // descarta esse campo de propósito para que nunca chegue às camadas acima.
 export type SidecarCredentialEntry = {
@@ -210,6 +232,54 @@ export class OpencodeAdapter {
       key,
       ...(label ? { label } : {}),
     });
+  }
+
+  // POST /api/integration/{id}/connect/oauth — inicia login por conta (device
+  // flow): o motor devolve a tentativa (url + instruções) para o usuário
+  // autorizar no navegador; com mode "auto" o motor consulta o provedor
+  // sozinho até resolver (a UI apenas acompanha o status).
+  async startIntegrationOauth(
+    integrationId: string,
+    methodId?: string,
+    label?: string,
+  ): Promise<SidecarOauthAttempt> {
+    const res = await this.request<{ data?: SidecarOauthAttempt }>(
+      "POST",
+      `/api/integration/${encodeURIComponent(integrationId)}/connect/oauth`,
+      {
+        ...(methodId ? { methodID: methodId } : {}),
+        ...(label ? { label } : {}),
+      },
+    );
+    if (!res?.data?.attemptID || !res.data.url) {
+      throw new Error(`resposta inesperada ao iniciar login de '${integrationId}'`);
+    }
+    return res.data;
+  }
+
+  // GET /api/integration/{id}/connect/oauth/{attemptID} — status da tentativa
+  // (pending | complete | failed | expired).
+  async getOauthAttemptStatus(
+    integrationId: string,
+    attemptId: string,
+  ): Promise<SidecarOauthAttemptStatus> {
+    const res = await this.request<{ data?: SidecarOauthAttemptStatus }>(
+      "GET",
+      `/api/integration/${encodeURIComponent(integrationId)}/connect/oauth/${encodeURIComponent(attemptId)}`,
+    );
+    if (!res?.data?.status) {
+      throw new Error(`resposta inesperada ao consultar a tentativa '${attemptId}'`);
+    }
+    return res.data;
+  }
+
+  // DELETE /api/integration/{id}/connect/oauth/{attemptID} — cancela a
+  // tentativa (204); GET posterior devolve 404.
+  async cancelOauthAttempt(integrationId: string, attemptId: string): Promise<void> {
+    await this.request(
+      "DELETE",
+      `/api/integration/${encodeURIComponent(integrationId)}/connect/oauth/${encodeURIComponent(attemptId)}`,
+    );
   }
 
   // GET /api/credential — credenciais armazenadas. O campo 'value' (segredo)

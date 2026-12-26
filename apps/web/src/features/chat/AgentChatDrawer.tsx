@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import type { AgentConfig, ChatMessage } from "@orq-open/shared";
 import { getJson, postJson } from "../../api";
 import { useOrqStore } from "../../store/useOrqStore";
+import { AGENT_STATE_LABELS, AGENT_STATE_TONES } from "../../components/agentState";
+import { Alert, Badge } from "../../components/ui";
 
 // Drawer de chat direto 2D por agente:
 // - histórico persistido (GET /api/agents/:id/chat);
@@ -9,28 +11,6 @@ import { useOrqStore } from "../../store/useOrqStore";
 // - badge de estado vivo do agente (agent.state via SSE);
 // - botão Abortar (POST /api/agents/:id/abort);
 // - aviso quando o agente não tem provider/modelo (POST devolve 409).
-
-const STATE_LABELS: Record<string, string> = {
-  idle: "ocioso",
-  queued: "na fila",
-  thinking: "pensando",
-  coding: "codando",
-  waiting_approval: "aguardando aprovação",
-  blocked: "bloqueado",
-  error: "erro",
-  handoff: "handoff",
-};
-
-const STATE_STYLES: Record<string, string> = {
-  idle: "bg-slate-700/40 text-slate-300",
-  queued: "bg-slate-500/15 text-slate-300",
-  thinking: "bg-cyan-500/15 text-cyan-300",
-  coding: "bg-violet-500/15 text-violet-300",
-  waiting_approval: "bg-amber-500/15 text-amber-300",
-  blocked: "bg-orange-500/15 text-orange-300",
-  error: "bg-red-500/15 text-red-300",
-  handoff: "bg-indigo-500/15 text-indigo-300",
-};
 
 const MESSAGE_STATUS_LABELS: Record<string, string> = {
   pending: "enviada",
@@ -154,13 +134,9 @@ export function AgentChatDrawer({ agentId, onClose }: { agentId: string; onClose
           <div className="min-w-0">
             <div className="flex items-center gap-2">
               <h3 className="truncate text-sm font-semibold">{agent?.name ?? agentId}</h3>
-              <span
-                className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] ${
-                  STATE_STYLES[state] ?? STATE_STYLES.idle
-                }`}
-              >
-                {STATE_LABELS[state] ?? state}
-              </span>
+              <Badge tone={AGENT_STATE_TONES[state] ?? "neutral"} dot>
+                {AGENT_STATE_LABELS[state] ?? state}
+              </Badge>
             </div>
             <p className="truncate text-[11px] text-slate-500">
               {agent?.roleTitle ?? ""}
@@ -178,8 +154,10 @@ export function AgentChatDrawer({ agentId, onClose }: { agentId: string; onClose
 
         {/* Aviso sem provider */}
         {notRunnable && notRunnableReason && (
-          <div className="border-b border-amber-500/30 bg-amber-500/10 px-4 py-2 text-[11px] text-amber-300">
-            {notRunnableReason} — edite o agente na aba Agentes para habilitar o chat.
+          <div className="px-4 pt-3">
+            <Alert tone="warning">
+              {notRunnableReason} — edite o agente na aba Agentes para habilitar o chat.
+            </Alert>
           </div>
         )}
 
@@ -225,18 +203,13 @@ export function AgentChatDrawer({ agentId, onClose }: { agentId: string; onClose
                 {(stream?.tools.length ?? 0) > 0 && (
                   <div className="mt-2 flex flex-wrap gap-1 border-t border-slate-700 pt-2">
                     {stream!.tools.map((call, index) => (
-                      <span
+                      <Badge
                         key={`${call.tool}-${index}`}
-                        className={`rounded px-1.5 py-0.5 text-[10px] ${
-                          call.phase === "failed"
-                            ? "bg-red-500/15 text-red-300"
-                            : call.phase === "success"
-                              ? "bg-emerald-500/15 text-emerald-300"
-                              : "bg-slate-700/40 text-slate-300"
-                        }`}
+                        tone={call.phase === "failed" ? "danger" : call.phase === "success" ? "success" : "neutral"}
+                        className="px-1.5"
                       >
                         {call.tool} · {call.phase}
-                      </span>
+                      </Badge>
                     ))}
                   </div>
                 )}
@@ -247,9 +220,9 @@ export function AgentChatDrawer({ agentId, onClose }: { agentId: string; onClose
 
         {/* Erro + input */}
         {error && (
-          <div className="mx-4 mb-2 rounded-md border border-red-500/40 bg-red-500/10 px-3 py-2 text-[11px] text-red-300">
+          <Alert tone="danger" className="mx-4 mb-2">
             {error}
-          </div>
+          </Alert>
         )}
         <div className="border-t border-slate-800 p-3">
           <div className="flex items-end gap-2">
@@ -273,7 +246,7 @@ export function AgentChatDrawer({ agentId, onClose }: { agentId: string; onClose
               <button
                 type="button"
                 onClick={abort}
-                className="rounded-md border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs font-semibold text-red-300 hover:bg-red-500/20"
+                className="rounded-md border border-rose-400/25 bg-rose-400/10 px-3 py-2 text-xs font-semibold text-rose-300/90 hover:bg-rose-400/15"
               >
                 Abortar
               </button>

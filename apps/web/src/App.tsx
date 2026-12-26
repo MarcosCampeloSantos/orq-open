@@ -1,4 +1,6 @@
 import { useEffect, useState } from "react";
+import { Toaster } from "sonner";
+import { ConfirmHost } from "./components/confirm";
 import { APP_NAME } from "@orq-open/shared";
 import { AgentsTab } from "./components/AgentsTab";
 import { DemandsTab } from "./components/DemandsTab";
@@ -6,13 +8,13 @@ import { ModelsTab } from "./components/ModelsTab";
 import { OfficeTab } from "./components/OfficeTab";
 import { useOrqStore } from "./store/useOrqStore";
 
-export type TabId = "escritorio" | "demandas" | "agentes" | "modelos";
+export type TabId = "escritorio" | "demandas" | "agentes" | "providers";
 
 const TABS: { id: TabId; label: string; icon: string }[] = [
   { id: "escritorio", label: "Escritório", icon: "▦" },
   { id: "demandas", label: "Demandas", icon: "☰" },
   { id: "agentes", label: "Agentes", icon: "◉" },
-  { id: "modelos", label: "Modelos", icon: "⚙" },
+  { id: "providers", label: "Providers", icon: "⚙" },
 ];
 
 export default function App() {
@@ -65,7 +67,7 @@ export default function App() {
                   ? "bg-emerald-400"
                   : connection === "connecting"
                     ? "animate-pulse bg-amber-400"
-                    : "bg-red-400"
+                    : "bg-rose-400"
               }`}
             />
             <span>
@@ -84,8 +86,22 @@ export default function App() {
         {tab === "escritorio" && <OfficeTab />}
         {tab === "demandas" && <DemandsTab />}
         {tab === "agentes" && <AgentsTab />}
-        {tab === "modelos" && <ModelsTab />}
+        {tab === "providers" && <ModelsTab />}
       </main>
+
+      {/* Toasts (feedback efêmero de ações): casca slate-900 sutil, alinhada ao
+          resto do app (tema via variáveis em index.css); sem richColors — a
+          semântica entra só pela cor do ícone, não em bloco saturado. */}
+      <Toaster
+        theme="dark"
+        position="bottom-right"
+        closeButton={false}
+        toastOptions={{ duration: 4_500 }}
+      />
+
+      {/* Diálogos padrão do sistema (confirm/prompt no lugar de window.*):
+          mesmo cartão escuro do app; fila atendida uma por vez. */}
+      <ConfirmHost />
     </div>
   );
 }

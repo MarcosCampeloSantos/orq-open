@@ -16,6 +16,7 @@
     "@react-three/fiber": "^9.8.2",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
+    "sonner": "^2.0.8",
     "three": "^0.188.0",
     "zustand": "^5.1.1"
   },

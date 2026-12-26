@@ -1,16 +1,19 @@
 import { useState } from "react";
+import { toast } from "sonner";
 import type { Task } from "@orq-open/shared";
 import { postJson } from "../api";
 import { useOrqStore } from "../store/useOrqStore";
 import { ErrorPanel, Placeholder } from "./OfficeTab";
+import { Badge, type BadgeTone } from "./ui";
 
-const STATUS_STYLES: Record<string, string> = {
-  queued: "border-slate-500/40 bg-slate-500/10 text-slate-300",
-  running: "border-cyan-500/40 bg-cyan-500/10 text-cyan-300",
-  waiting_approval: "border-amber-500/40 bg-amber-500/10 text-amber-300",
-  done: "border-emerald-500/40 bg-emerald-500/10 text-emerald-300",
-  blocked: "border-orange-500/40 bg-orange-500/10 text-orange-300",
-  error: "border-red-500/40 bg-red-500/10 text-red-300",
+// Status da demanda/tarefa -> tom do Badge (mesma linguagem visual do site).
+const STATUS_TONES: Record<string, BadgeTone> = {
+  queued: "neutral",
+  running: "cyan",
+  waiting_approval: "warning",
+  done: "success",
+  blocked: "orange",
+  error: "danger",
 };
 
 const STATUS_LABELS: Record<string, string> = {
@@ -20,6 +23,14 @@ const STATUS_LABELS: Record<string, string> = {
   done: "concluída",
   blocked: "bloqueada",
   error: "erro",
+};
+
+// Rótulo do toast de sucesso por ação de tarefa.
+const ACTION_SUCCESS: Record<string, string> = {
+  approve: "aprovação registrada — pipeline segue",
+  reject: "rejeição registrada — rework em caminho",
+  retry: "reexecução iniciada",
+  abort: "tarefa abortada",
 };
 
 // Demandas: formulário de criação + pipeline por demanda com ações
@@ -32,7 +43,6 @@ export function DemandsTab() {
   const lastHandoffs = useOrqStore((s) => s.lastHandoffs);
 
   const [showForm, setShowForm] = useState(false);
-  const [actionError, setActionError] = useState<string | null>(null);
   const [busyTaskId, setBusyTaskId] = useState<string | null>(null);
 
   if (!snapshot) {
@@ -46,12 +56,12 @@ export function DemandsTab() {
 
   async function runTaskAction(taskId: string, action: string, body?: unknown) {
     setBusyTaskId(taskId);
-    setActionError(null);
     try {
       await postJson(`/api/tasks/${taskId}/${action}`, body);
       await hydrate();
+      toast.success(ACTION_SUCCESS[action] ?? "ação concluída");
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : String(err));
+      toast.error(err instanceof Error ? err.message : String(err));
     } finally {
       setBusyTaskId(null);
     }
@@ -89,14 +99,9 @@ export function DemandsTab() {
           onCreated={() => {
             setShowForm(false);
             void hydrate();
+            toast.success("demanda criada — pipeline iniciado");
           }}
         />
-      )}
-
-      {actionError && (
-        <p className="rounded-md border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs text-red-300">
-          {actionError}
-        </p>
       )}
 
       {lastHandoffs.length > 0 && (
@@ -140,13 +145,9 @@ export function DemandsTab() {
                       <p className="mt-0.5 text-[11px] text-slate-500">repo: {demand.repoPath}</p>
                     )}
                   </div>
-                  <span
-                    className={`shrink-0 rounded-full border px-3 py-1 text-xs ${
-                      STATUS_STYLES[demand.status] ?? STATUS_STYLES.queued
-                    }`}
-                  >
+                  <Badge tone={STATUS_TONES[demand.status] ?? "neutral"} dot className="px-2.5 py-1 text-xs">
                     {STATUS_LABELS[demand.status] ?? demand.status}
-                  </span>
+                  </Badge>
                 </div>
 
                 <ol className="mt-3 space-y-2">
@@ -190,20 +191,16 @@ function TaskRow({
           <span className="text-xs font-semibold text-slate-200">{task.stepKey}</span>
           <span className="truncate text-[11px] text-slate-500">{agentName}</span>
         </div>
-        <span
-          className={`shrink-0 rounded-full border px-2 py-0.5 text-[10px] ${
-            STATUS_STYLES[task.status] ?? STATUS_STYLES.queued
-          }`}
-        >
+        <Badge tone={STATUS_TONES[task.status] ?? "neutral"} dot>
           {STATUS_LABELS[task.status] ?? task.status}
-        </span>
+        </Badge>
       </div>
 
       {task.errorMessage && (
-        <p className="mt-1.5 text-[11px] text-red-300">{task.errorMessage}</p>
+        <p className="mt-1.5 text-[11px] text-rose-300/90">{task.errorMessage}</p>
       )}
       {task.feedback && !rejecting && (
-        <p className="mt-1.5 text-[11px] text-amber-300">feedback: {task.feedback}</p>
+        <p className="mt-1.5 text-[11px] text-amber-300/90">feedback: {task.feedback}</p>
       )}
       {task.result && (
         <p className="mt-1.5 whitespace-pre-wrap break-words text-[11px] text-slate-400">
@@ -294,10 +291,10 @@ function ActionButton({
   onClick: () => void;
 }) {
   const tones: Record<string, string> = {
-    emerald: "border-emerald-500/40 bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/20",
-    amber: "border-amber-500/40 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20",
-    red: "border-red-500/40 bg-red-500/10 text-red-300 hover:bg-red-500/20",
-    indigo: "border-indigo-500/40 bg-indigo-500/10 text-indigo-300 hover:bg-indigo-500/20",
+    emerald: "border-emerald-400/25 bg-emerald-400/10 text-emerald-300/90 hover:bg-emerald-400/15",
+    amber: "border-amber-400/25 bg-amber-400/10 text-amber-300/90 hover:bg-amber-400/15",
+    red: "border-rose-400/25 bg-rose-400/10 text-rose-300/90 hover:bg-rose-400/15",
+    indigo: "border-indigo-400/25 bg-indigo-400/10 text-indigo-300/90 hover:bg-indigo-400/15",
   };
   return (
     <button
@@ -316,11 +313,9 @@ function NewDemandForm({ onCreated }: { onCreated: () => void }) {
   const [description, setDescription] = useState("");
   const [repoPath, setRepoPath] = useState("");
   const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
 
   async function submit() {
     setSaving(true);
-    setError(null);
     try {
       await postJson("/api/demands", {
         title: title.trim(),
@@ -329,7 +324,7 @@ function NewDemandForm({ onCreated }: { onCreated: () => void }) {
       });
       onCreated();
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      toast.error(err instanceof Error ? err.message : String(err));
     } finally {
       setSaving(false);
     }
@@ -372,11 +367,6 @@ function NewDemandForm({ onCreated }: { onCreated: () => void }) {
           className="mt-1 w-full resize-none rounded-md border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100"
         />
       </label>
-      {error && (
-        <p className="rounded-md border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs text-red-300">
-          {error}
-        </p>
-      )}
       <div className="flex justify-end">
         <button
           type="submit"

@@ -6,6 +6,7 @@ import { AgentChatDrawer } from "../features/chat/AgentChatDrawer";
 import { OfficeScene, type OfficeControls } from "../scene/OfficeScene";
 import { WebGLErrorBoundary, isWebGLAvailable } from "../scene/WebGLErrorBoundary";
 import { STATE_COLORS, stateVisual, isActiveState } from "../scene/stateColors";
+import { Alert } from "./ui";
 
 // Aba Escritório: escritório 3D low-poly com fallback 2D.
 // - Estado 100% via useOrqStore (snapshot + SSE ao vivo + handoffs + motor);
@@ -114,7 +115,7 @@ export function OfficeTab() {
 
         {/* HUD: status ao vivo */}
         <div className="pointer-events-none absolute left-3 top-3 z-20 flex flex-wrap items-center gap-2 text-[11px]">
-          <span className="flex items-center gap-1.5 rounded-full border border-slate-700/70 bg-slate-900/85 px-2.5 py-1">
+          <span className="flex items-center gap-1.5 rounded-full border border-slate-600/50 bg-slate-900/85 px-2.5 py-1">
             <span
               aria-hidden
               className={`inline-block h-2 w-2 rounded-full ${
@@ -122,14 +123,14 @@ export function OfficeTab() {
                   ? "bg-emerald-400"
                   : connection === "connecting"
                     ? "animate-pulse bg-amber-400"
-                    : "bg-red-400"
+                    : "bg-rose-400"
               }`}
             />
             <span className="text-slate-300">
               {connection === "connected" ? "SSE ok" : connection === "connecting" ? "SSE…" : "SSE offline"}
             </span>
           </span>
-          <span className="flex items-center gap-1.5 rounded-full border border-slate-700/70 bg-slate-900/85 px-2.5 py-1">
+          <span className="flex items-center gap-1.5 rounded-full border border-slate-600/50 bg-slate-900/85 px-2.5 py-1">
             <span
               aria-hidden
               className={`inline-block h-2 w-2 rounded-full ${
@@ -138,7 +139,7 @@ export function OfficeTab() {
                   : engineStatus === "starting"
                     ? "animate-pulse bg-amber-400"
                     : engineStatus === "error"
-                      ? "bg-red-400"
+                      ? "bg-rose-400"
                       : "bg-slate-500"
               }`}
             />
@@ -148,7 +149,7 @@ export function OfficeTab() {
                 : `motor: ${engineStatus ?? "offline"}`}
             </span>
           </span>
-          <span className="rounded-full border border-slate-700/70 bg-slate-900/85 px-2.5 py-1 text-slate-300">
+          <span className="rounded-full border border-slate-600/50 bg-slate-900/85 px-2.5 py-1 text-slate-300">
             {agents.length} agente(s) · {activeCount} em atividade
           </span>
         </div>
@@ -185,7 +186,7 @@ export function OfficeTab() {
 
         {/* HUD: aviso de fallback */}
         {webglIssue && (
-          <div className="absolute left-3 top-12 z-20 max-w-[70%] rounded-md border border-amber-500/40 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-300">
+          <div className="absolute left-3 top-12 z-20 max-w-[70%] rounded-lg border border-amber-400/25 bg-slate-900/90 px-3 py-2 text-[11px] text-amber-200/90 backdrop-blur">
             {webglIssue}{" "}
             <button
               type="button"
@@ -193,7 +194,7 @@ export function OfficeTab() {
                 setWebglIssue(null);
                 setMode("3d");
               }}
-              className="underline hover:text-amber-200"
+              className="underline hover:text-amber-100"
             >
               tentar 3D de novo
             </button>
@@ -330,15 +331,15 @@ export function Placeholder({ text }: { text: string }) {
 
 export function ErrorPanel({ message, onRetry }: { message: string; onRetry: () => void }) {
   return (
-    <div className="rounded-xl border border-red-500/40 bg-red-500/10 p-4 text-sm text-red-300">
+    <Alert tone="danger" className="p-4 text-sm">
       <p>{message}</p>
       <button
         type="button"
         onClick={onRetry}
-        className="mt-2 rounded-md border border-red-500/40 px-3 py-1 text-xs hover:bg-red-500/20"
+        className="mt-2 rounded-md border border-rose-400/25 px-3 py-1 text-xs text-rose-300/90 hover:bg-rose-400/10"
       >
         Tentar novamente
       </button>
-    </div>
+    </Alert>
   );
 }

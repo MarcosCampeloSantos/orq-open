@@ -271,6 +271,13 @@ export class SidecarManager {
       }
 
       this.ready = true;
+      // Reafirma running: o wrapper pode ter saído antes do primeiro poll de
+      // saúde (realPid ainda null -> o handler de exit marcou running=false),
+      // enquanto o servidor real responde na porta (ex.: processo de um
+      // restart anterior segurando a porta em dev). Health ok => motor vivo
+      // e sob gestão; sem isto o manager fica com running=false/ready=true e
+      // getAdapter() devolve null (app acha o motor offline).
+      this.running = true;
       this.startedAt = new Date().toISOString();
       this.logger.info(`side-car pronto em http://${this.host}:${this.port} (v${this.version}, pid ${this.pid})`);
       return this.status();

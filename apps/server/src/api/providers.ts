@@ -62,8 +62,8 @@ export function registerProviderRoutes(app: FastifyInstance): void {
     },
   );
 
-  // Cria provider custom. Schema legado mapeado para o fluxo novo
-  // (models -> modelIds; kind é inferido do id; source precisa ser 'custom').
+  // Cria provider custom. Campos legados 'models'/'kind' são ignorados — o
+  // cadastro é automático: os modelos são descobertos do endpoint informado.
   app.post("/api/providers", async (request, reply) => {
     const parsed = createProviderInputSchema.safeParse(request.body ?? {});
     if (!parsed.success) return invalidPayload(reply, parsed.error);
@@ -80,14 +80,14 @@ export function registerProviderRoutes(app: FastifyInstance): void {
       apiKey: input.apiKey,
       protocol:
         input.protocol === "anthropic-compatible" ? "anthropic-compatible" : "openai-compatible",
-      modelIds: input.models?.map((model) => model.id),
     });
     if ("status" in outcome) return reply.code(outcome.status).send({ error: outcome.error });
     return reply.code(201).send({ ok: true as const, ...outcome.value });
   });
 
   // Atualização parcial. Campos legados 'models'/'kind'/'source' são ignorados
-  // (edição de modelos agora é por modelo: PATCH /api/models/:providerId/:modelId).
+  // (não há edição manual de modelos: os detalhes vêm do endpoint e o refresh
+  // só altera o tamanho do contexto).
   app.patch<{ Params: { id: string } }>("/api/providers/:id", async (request, reply) => {
     const parsed = updateProviderInputSchema.safeParse(request.body ?? {});
     if (!parsed.success) return invalidPayload(reply, parsed.error);
@@ -116,10 +116,10 @@ export function registerProviderRoutes(app: FastifyInstance): void {
 
   // Teste de connectivity + descoberta de modelos (timeout interno 5s).
   app.post<{ Params: { id: string } }>("/api/providers/:id/test", async (request, reply) => {
-    const target = resolveProviderTarget(request.params.id);
+    const target = await resolveProviderTarget(request.params.id);
     if (!target) {
       return reply.code(404).send({
-        error: `provider '${request.params.id}' não encontrado para teste (providers de integração não expõem baseUrl)`,
+        error: `provider '${request.params.id}' não encontrado para teste`,
       });
     }
     return await testConnectivity(target);

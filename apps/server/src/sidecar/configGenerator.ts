@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import type { ProviderModel } from "@orq-open/shared";
 import { listAgents } from "../db/agents.js";
 
 // A config isolada (<home>/config/opencode/opencode.json) é a FONTE ÚNICA de
@@ -13,11 +14,17 @@ import { listAgents } from "../db/agents.js";
 // Chave "agents.<id>={description, mode, system}" verificada no probe 5: o
 // system prompt chega como primeiro bloco do system message do modelo.
 
+export type EncodedVariant = { id: string };
+
 export type EncodedModel = {
   modelID: string;
   name: string;
   limit: { context: number; output: number };
   capabilities: { input: string[] };
+  // Variantes de raciocínio (Config.ModelEncoded.variants do motor, formato
+  // {id} validado empiricamente): o motor respeita o que está declarado aqui;
+  // sem variantes ele fabrica defaults próprios (["low","medium","high"]).
+  variants?: EncodedVariant[];
 };
 
 export type EncodedProvider = {
@@ -52,11 +59,12 @@ export function isolatedConfigPath(homeDir: string): string {
 }
 
 // Lê a config isolada. null = arquivo inexistente; lança em JSON corrompido
-// (melhor falhar alto do que sobrescrever silêncioamente).
+// (melhor falhar alto do que sobrescrever silêncioamente). BOM é removido:
+// alguns editores o acrescentam e o JSON.parse do Node falha com \uFEFF.
 export function readIsolatedConfig(homeDir: string): IsolatedConfigDoc | null {
   const filePath = isolatedConfigPath(homeDir);
   if (!existsSync(filePath)) return null;
-  const raw = readFileSync(filePath, "utf8");
+  const raw = readFileSync(filePath, "utf8").replace(/^\uFEFF/, "");
   if (raw.trim() === "") return {};
   return JSON.parse(raw) as IsolatedConfigDoc;
 }
@@ -132,31 +140,26 @@ export function removeProviderEntry(homeDir: string, providerId: string): boolea
   return true;
 }
 
-// Remove um modelo de um provider. "provider-empty" = era o último modelo
-// (o provider foi removido do arquivo junto).
-export function removeModelEntry(
-  homeDir: string,
-  providerId: string,
-  modelId: string,
-): "removed" | "provider-empty" | "not-found" {
-  const doc = readIsolatedConfig(homeDir);
-  const provider = doc?.providers?.[providerId];
-  if (!provider?.models?.[modelId] || !doc) return "not-found";
-  delete provider.models[modelId];
-  const becameEmpty = Object.keys(provider.models).length === 0;
-  if (becameEmpty) delete doc.providers![providerId];
-  writeIsolatedConfig(homeDir, doc);
-  return becameEmpty ? "provider-empty" : "removed";
+// Entrada para modelo descoberto em teste de connectivity/refresh. `detail`
+// (best-effort do endpoint) preenche nome/limites/imagem/reasoning reais;
+// sem ele (ou sem o campo), usa os defaults conservadores.
+export function discoveredModelEntry(modelId: string, detail?: ProviderModel): EncodedModel {
+  const entry: EncodedModel = {
+    modelID: modelId,
+    name: detail?.name?.trim() || modelId,
+    limit: {
+      context: positiveLimit(detail?.contextLimit, DISCOVERED_LIMITS.context),
+      output: positiveLimit(detail?.outputLimit, DISCOVERED_LIMITS.output),
+    },
+    capabilities: { input: detail?.supportsImages ? ["text", "image"] : ["text"] },
+  };
+  const efforts = detail?.reasoningEfforts ?? [];
+  if (efforts.length > 0) entry.variants = efforts.map((id) => ({ id }));
+  return entry;
 }
 
-// Entrada padrão para modelo descoberto em teste de connectivity.
-export function discoveredModelEntry(modelId: string): EncodedModel {
-  return {
-    modelID: modelId,
-    name: modelId,
-    limit: { ...DISCOVERED_LIMITS },
-    capabilities: { input: ["text"] },
-  };
+function positiveLimit(value: number | undefined, fallback: number): number {
+  return typeof value === "number" && Number.isFinite(value) && value > 0 ? Math.floor(value) : fallback;
 }
 
 // Protocolo do projeto -> pacote de provider.

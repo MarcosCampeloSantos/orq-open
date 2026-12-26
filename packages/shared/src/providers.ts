@@ -20,6 +20,22 @@ export const providerModelSchema = z.object({
   outputLimit: z.number().int().positive(),
   supportsImages: z.boolean(),
   reasoningEfforts: z.array(z.string()),
+  // false = o modelo existe no endpoint mas está bloqueado (o motor só expõe
+  // os gratuitos até autenticar); a UI o mostra desabilitado. Ausente/true =
+  // disponível. Consumidores de agente (state/providers) filtram os bloqueados.
+  available: z.boolean().optional(),
+  // Resultado da verificação de acesso (sonda mínima por modelo — a listagem
+  // pública não filtra por conta): blocked = a conta/credencial atual não pode
+  // usar o modelo (saldo/cota/permissão); a UI mostra informativo em vermelho.
+  // Ausente = ainda não verificado. Só providers custom têm sonda disponível.
+  access: z
+    .object({
+      status: z.enum(["ok", "blocked", "unknown"]),
+      reason: z.string().optional(),
+      detail: z.string().optional(),
+      checkedAt: z.string(),
+    })
+    .optional(),
 });
 export type ProviderModel = z.infer<typeof providerModelSchema>;
 
@@ -105,10 +121,14 @@ export const catalogIntegrationSchema = z.object({
 export type CatalogIntegration = z.infer<typeof catalogIntegrationSchema>;
 
 // Resultado de POST /api/providers/:id/test (timeout interno de 5s).
+// discoveredModelDetails: detalhes best-effort de cada modelo descoberto
+// (nome/limites/imagem/reasoning) — opcional; ausente quando o endpoint não
+// expõe nada além do id ou em respostas antigas.
 export const providerTestResultSchema = z.object({
   ok: z.boolean(),
   latencyMs: z.number().int().nonnegative(),
   discoveredModels: z.array(z.string()),
+  discoveredModelDetails: z.array(providerModelSchema).optional(),
   error: z.string().optional(),
 });
 export type ProviderTestResult = z.infer<typeof providerTestResultSchema>;
@@ -116,6 +136,31 @@ export type ProviderTestResult = z.infer<typeof providerTestResultSchema>;
 // Conectar/desconectar integração builtin no side-car.
 export const builtinConnectResultSchema = z.object({ ok: z.literal(true) });
 export type BuiltinConnectResult = z.infer<typeof builtinConnectResultSchema>;
+
+// Login por conta (device flow) de integração: tentativa iniciada no motor
+// (url + instruções para o usuário autorizar no navegador; o motor consulta o
+// provedor sozinho — mode "auto") e status acompanhável pela UI até "complete".
+export const oauthAttemptSchema = z.object({
+  attemptID: z.string(),
+  url: z.string(),
+  instructions: z.string().optional(),
+  mode: z.string().optional(),
+  paste: z.boolean().optional(),
+  notice: z.string().optional(),
+  time: z
+    .object({ created: z.number().optional(), expires: z.number().optional() })
+    .optional(),
+});
+export type OauthAttempt = z.infer<typeof oauthAttemptSchema>;
+
+export const oauthAttemptStatusSchema = z.object({
+  status: z.enum(["pending", "complete", "failed", "expired"]),
+  message: z.string().optional(),
+  time: z
+    .object({ created: z.number().optional(), expires: z.number().optional() })
+    .optional(),
+});
+export type OauthAttemptStatus = z.infer<typeof oauthAttemptStatusSchema>;
 
 export const builtinDisconnectResultSchema = z.object({
   ok: z.literal(true),
