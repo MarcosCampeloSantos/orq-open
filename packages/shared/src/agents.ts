@@ -44,6 +44,9 @@ export const agentConfigSchema = z.object({
   // está parado e de quem/qué agente está esperando. Opcionais por contrato.
   waitingForAgentId: z.string().nullable().optional(),
   waitingReason: waitingReasonSchema.nullable().optional(),
+  // Fase 3: quando waitingReason === 'approval', o id da task em gate — o chat
+  // expõe Aprovar/Rejeitar direto no banner via POST /api/tasks/:id/*.
+  waitingTaskId: z.string().nullable().optional(),
   createdAt: z.string(),
   updatedAt: z.string(),
 });
@@ -80,10 +83,12 @@ export type ChatActivityItem = z.infer<typeof chatActivitySchema>;
 // activities/durationMs/queueWaitMs (v7, Fase 1): só assistant — atividades
 // detalhadas do turno e tempos em ms (fila = tempo esperando o turno começar;
 // duração = tempo do turno). Ausentes em mensagens antigas/usuário.
+// role 'system' (Fase 3): divisores de sessão ("— Nova sessão —",
+// "— Contexto compactado —") — a UI renderiza como divisor, nunca bolha.
 export const chatMessageSchema = z.object({
   id: z.string(),
   agentId: z.string(),
-  role: z.enum(["user", "assistant"]),
+  role: z.enum(["user", "assistant", "system"]),
   content: z.string(),
   // user: pending|answered|failed|interrupted — assistant: done|failed.
   status: z.string(),

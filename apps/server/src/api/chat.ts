@@ -2,7 +2,10 @@ import { chatInputSchema } from "@orq-open/shared";
 import type { FastifyInstance, FastifyReply } from "fastify";
 import { getAgentById } from "../db/agents.js";
 import { createUserChatMessage, listChatMessages } from "../db/chat.js";
+import { listModelLimits } from "../db/modelLimits.js";
 import { checkAgentRunnable, type Scheduler } from "../scheduler/Scheduler.js";
+import { computeUsedTokens } from "../services/contextUsage.js";
+import { readConfigSafe } from "../services/modelShared.js";
 
 type ZodIssuesShape = {
   issues: { path: (string | number | symbol)[]; message: string }[];
@@ -18,13 +21,34 @@ function invalidPayload(reply: FastifyReply, error: ZodIssuesShape) {
   });
 }
 
+// Limite efetivo de contexto do modelo do agente: override manual
+// (model_limits — "manual vence") tem prioridade; depois a config isolada do
+// motor (providers.<id>.models.<id>.limit.context). null = sem limite
+// cadastrado: a UI omite a barra (nunca inventar default).
+function resolveContextLimit(providerId: string | null, modelId: string | null): number | null {
+  if (!providerId || !modelId) return null;
+  const manual = listModelLimits(providerId).find((row) => row.model_id === modelId)?.context_limit;
+  if (typeof manual === "number" && Number.isFinite(manual) && manual > 0) {
+    return Math.floor(manual);
+  }
+  const encoded = readConfigSafe()?.providers?.[providerId]?.models?.[modelId];
+  const ctx = encoded?.limit?.context;
+  return typeof ctx === "number" && Number.isFinite(ctx) && ctx > 0 ? Math.floor(ctx) : null;
+}
+
 // Chat direto 2D por agente:
 // - GET  /api/agents/:id/chat      -> histórico persistido (chat_messages) +
-//   estado vivo do agente + subagentes rastreados (hidratação do drawer).
+//   estado vivo do agente + subagentes rastreados (hidratação do drawer) +
+//   uso de contexto da barra (Fase 3: tokens do último turno após o último
+//   marcador "— Nova sessão —" vs limite do modelo).
 // - POST /api/agents/:id/chat      -> enfileira mensagem manual (prioridade 1);
 //   agente inválido (desabilitado/sem provider/modelo/provider off) -> 409 com
 //   mensagem clara e NADA persistido.
 // - POST /api/agents/:id/abort     -> interrompe o turno de chat em andamento.
+// - POST /api/agents/:id/new-session -> Fase 3: nova sessão de chat — histórico
+//   preservado + marcador "— Nova sessão —" + rotação do activeSessionId (o
+//   próximo turno cria sessão limpa); 409 se há turno em andamento ou mensagem
+//   na fila do agente.
 export function registerChatRoutes(app: FastifyInstance, scheduler: Scheduler): void {
   app.get<{ Params: { id: string } }>("/api/agents/:id/chat", async (request, reply) => {
     const agent = getAgentById(request.params.id);
@@ -33,10 +57,15 @@ export function registerChatRoutes(app: FastifyInstance, scheduler: Scheduler): 
     }
     // status: estado/mensagem/espera ao vivo (vista do scheduler); subagents:
     // sessões filhas rastreadas via parentID (lista recolhível do drawer).
+    const messages = listChatMessages(request.params.id);
     return {
-      messages: listChatMessages(request.params.id),
+      messages,
       status: scheduler.getAgentStatus(request.params.id),
       subagents: scheduler.listSubagents(request.params.id),
+      context: {
+        usedTokens: computeUsedTokens(messages),
+        limit: resolveContextLimit(agent.providerId, agent.modelId),
+      },
     };
   });
 
@@ -74,5 +103,28 @@ export function registerChatRoutes(app: FastifyInstance, scheduler: Scheduler): 
       return reply.code(409).send({ error: result.error ?? "falha ao abortar chat" });
     }
     return { ok: true };
+  });
+
+  app.post<{ Params: { id: string } }>("/api/agents/:id/new-session", async (request, reply) => {
+    const agent = getAgentById(request.params.id);
+    if (!agent) {
+      return reply.code(404).send({ error: `Agente '${request.params.id}' não encontrado` });
+    }
+    const result = scheduler.startNewSession(request.params.id);
+    if (!result.ok) {
+      return reply.code(409).send({ error: result.error ?? "falha ao iniciar nova sessão" });
+    }
+    // O marcador volta no corpo para o drawer anexar na hora; o chat.done
+    // publicado pelo scheduler re-sincroniza o histórico de qualquer drawer
+    // aberto (inclusive com a barra de contexto zerada).
+    const messages = listChatMessages(request.params.id);
+    return {
+      ok: true,
+      message: result.message,
+      context: {
+        usedTokens: computeUsedTokens(messages),
+        limit: resolveContextLimit(agent.providerId, agent.modelId),
+      },
+    };
   });
 }

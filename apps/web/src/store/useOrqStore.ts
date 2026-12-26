@@ -92,7 +92,14 @@ export const useOrqStore = create<OrqStore>()((set, get) => ({
       case "agent.state": {
         const snapshot = get().snapshot;
         if (!snapshot) return;
-        const { agentId, state, stateMessage, waitingForAgentId, waitingReason } = event.payload;
+        const {
+          agentId,
+          state,
+          stateMessage,
+          waitingForAgentId,
+          waitingReason,
+          waitingTaskId,
+        } = event.payload;
         set({
           snapshot: {
             ...snapshot,
@@ -105,6 +112,9 @@ export const useOrqStore = create<OrqStore>()((set, get) => ({
               if (stateMessage !== undefined) next.stateMessage = stateMessage ?? null;
               if (waitingForAgentId !== undefined) next.waitingForAgentId = waitingForAgentId ?? null;
               if (waitingReason !== undefined) next.waitingReason = waitingReason ?? null;
+              // Fase 3: task em gate (espera 'approval') — o banner oferece
+              // Aprovar/Rejeitar direto no chat.
+              if (waitingTaskId !== undefined) next.waitingTaskId = waitingTaskId ?? null;
               return next;
             }),
           },

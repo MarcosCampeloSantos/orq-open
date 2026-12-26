@@ -11,6 +11,7 @@ import type {
 import { getAgentById, getAgentRuntime, listAgents, setAgentRuntime } from "../db/agents.js";
 import {
   createAssistantChatMessage,
+  createSystemChatMessage,
   getChatMessage,
   listPendingChatMessages,
   setChatMessageStatus,
@@ -29,6 +30,7 @@ import { getWorkflowById } from "../db/workflows.js";
 import type { SidecarEventFrame } from "../opencode/OpencodeAdapter.js";
 import type { OpencodeAdapter } from "../opencode/OpencodeAdapter.js";
 import { getAgentWaiting, setAgentWaiting, type AgentWaitingState } from "../services/agentWaiting.js";
+import { COMPACTION_MARKER, NEW_SESSION_MARKER } from "../services/contextUsage.js";
 import type { SidecarManager } from "../sidecar/SidecarManager.js";
 import type { EventBus } from "../services/EventBus.js";
 import type { SidecarEventBridge } from "../services/SidecarEventBridge.js";
@@ -86,6 +88,9 @@ type ActiveRun = {
   // Atividades de tool call vistas AO VIVO (frames `.tool.`, upsert por id):
   // fallback de persistência quando a leitura das mensagens da sessão falhar.
   activities?: Map<string, ChatActivityItem>;
+  // Fase 3: compactação de contexto já registrada no histórico deste turno
+  // (dedup do divisor "— Contexto compactado —": um por turno de chat).
+  compacted?: boolean;
   // Liberação idempotente do semáforo: o abort libera IMEDIATAMENTE e o
   // finally de finishChatRun vira no-op (nunca decrementa duas vezes).
   released?: boolean;
@@ -664,6 +669,24 @@ export class Scheduler {
       }
       return;
     }
+    // Compactação de contexto (Fase 3): evento REAL do motor (v2.6.7:
+    // session.compaction.{started,delta,ended,failed}; ended é durável com
+    // data.{sessionID, reason, text, ...}). Só o desfecho de SUCESSO grava o
+    // divisor "— Contexto compactado —" no histórico (chat apenas — sessão de
+    // task não persiste em chat_messages). Uma vez por turno (run.compacted).
+    // A mensagem assistant do turno é gravada no fim (created_at posterior):
+    // o divisor fica entre a mensagem do usuário e a resposta, na ordem certa.
+    if (frame.type === "session.compaction.ended" && run.kind === "chat") {
+      if (!run.compacted) {
+        run.compacted = true;
+        try {
+          createSystemChatMessage(run.agentId, COMPACTION_MARKER, run.directory);
+        } catch {
+          // histórico resiliente: falha ao gravar o divisor não derruba o turno
+        }
+      }
+      return;
+    }
     // Atividades detalhadas de tool calls do chat (Fase 1): frames `.tool.`
     // do motor viram chat.activity (o store faz upsert por id). O mapa do run
     // guarda o item corrente (ciclo: input.started -> called -> success/failed)
@@ -712,7 +735,7 @@ export class Scheduler {
       const message = formatSubagentMessage(running);
       if (message) {
         this.updateAgentStatus(run.agentId, {
-          waiting: { reason: "subagent", forAgentId: null, message },
+          waiting: { reason: "subagent", forAgentId: null, taskId: null, message },
         });
       }
       return;
@@ -737,6 +760,7 @@ export class Scheduler {
         current &&
         cause.reason === current.reason &&
         cause.forAgentId === current.forAgentId &&
+        cause.taskId === current.taskId &&
         cause.message === current.message
       ) {
         continue;
@@ -752,7 +776,14 @@ export class Scheduler {
   private findWaitingCause(agent: AgentConfig): AgentWaitingState | null {
     for (const task of listWaitingApprovalTasks()) {
       if (task.agentId === agent.id) {
-        return { reason: "approval", forAgentId: null, message: formatApprovalMessage() };
+        // Fase 3: taskId vai junto — o banner do chat oferece Aprovar/Rejeitar
+        // via POST /api/tasks/:id/{approve,reject} (gate pertence à task).
+        return {
+          reason: "approval",
+          forAgentId: null,
+          taskId: task.id,
+          message: formatApprovalMessage(),
+        };
       }
     }
     const queued = listQueuedTasks().filter((t) => t.agentId === agent.id);
@@ -771,6 +802,7 @@ export class Scheduler {
       return {
         reason: "dependency",
         forAgentId: blocker.agentId,
+        taskId: null,
         message: formatDependencyMessage(blocker.name),
       };
     }
@@ -781,6 +813,7 @@ export class Scheduler {
       return {
         reason: "queue",
         forAgentId: holder?.id ?? null,
+        taskId: null,
         message: formatQueueMessage(holder?.name ?? null),
       };
     }
@@ -873,6 +906,35 @@ export class Scheduler {
     }
     this.releaseRun(run);
     return { ok: true };
+  }
+
+  // ------------------------------------------------------ nova sessão ----
+
+  // Nova sessão de chat (Fase 3): o histórico SQLite é PRESERVADO e ganha o
+  // divisor "— Nova sessão —" (role 'system'); o activeSessionId é rotacionado
+  // para null — o próximo turno cria sessão limpa no motor (startChatRun já
+  // recria quando activeSessionId está vazio). 409 (ok:false) se houver turno
+  // em andamento ou mensagem ainda na fila do agente: cancele primeiro (abort)
+  // para não perder contexto no meio. Sem tocar no adaptador: rotação pura de
+  // estado + histórico.
+  startNewSession(agentId: string): { ok: boolean; error?: string; message?: ChatMessage } {
+    const running = [...this.runsByKey.values()].find((r) => r.agentId === agentId);
+    if (running) {
+      return {
+        ok: false,
+        error: `agente '${agentId}' tem turno em andamento — use Parar antes de iniciar nova sessão`,
+      };
+    }
+    const queued = listPendingChatMessages().filter((m) => m.agentId === agentId);
+    if (queued.length > 0) {
+      return {
+        ok: false,
+        error: `há ${queued.length} mensagem(ns) de chat na fila para '${agentId}' — cancele-as antes de iniciar nova sessão`,
+      };
+    }
+    setAgentRuntime(agentId, { activeSessionId: null });
+    const marker = createSystemChatMessage(agentId, NEW_SESSION_MARKER);
+    return { ok: true, message: marker };
   }
 
   // Rodando: interrompe a sessão (finishTaskRun marca 'blocked').
@@ -997,6 +1059,8 @@ export class Scheduler {
         stateMessage,
         waitingReason: waiting?.reason ?? null,
         waitingForAgentId: waiting?.forAgentId ?? null,
+        // Fase 3: gate direto no chat (task em aprovação).
+        waitingTaskId: waiting?.taskId ?? null,
       },
     });
   }
@@ -1028,6 +1092,7 @@ export class Scheduler {
     stateMessage: string | null;
     waitingReason: WaitingReason | null;
     waitingForAgentId: string | null;
+    waitingTaskId: string | null;
   } | null {
     if (!getAgentById(agentId)) return null;
     const view = this.statusView(agentId);
@@ -1037,6 +1102,7 @@ export class Scheduler {
       stateMessage: waiting?.message ?? view.baseMessage,
       waitingReason: waiting?.reason ?? null,
       waitingForAgentId: waiting?.forAgentId ?? null,
+      waitingTaskId: waiting?.taskId ?? null,
     };
   }
 
@@ -1106,14 +1172,19 @@ function sleep(ms: number): Promise<void> {
 }
 
 // Chave de dedup do evento agent.state: tupla de EXIBIÇÃO (estado + mensagem
-// visível + motivo/de quem se espera). Mudança só de mensagem/espera também
-// publica. Separação por NUL — mensagens humanas nunca contêm esse caractere.
+// visível + motivo/de quem se espera + task em gate). Mudança só de
+// mensagem/espera também publica. Separação por NUL — mensagens humanas
+// nunca contêm esse caractere.
 function statusTupleKey(
   state: AgentState,
   stateMessage: string | null,
   waiting: AgentWaitingState | null,
 ): string {
-  return [state, stateMessage ?? "", waiting?.reason ?? "", waiting?.forAgentId ?? ""].join(
-    "\u0000",
-  );
+  return [
+    state,
+    stateMessage ?? "",
+    waiting?.reason ?? "",
+    waiting?.forAgentId ?? "",
+    waiting?.taskId ?? "",
+  ].join("\u0000");
 }

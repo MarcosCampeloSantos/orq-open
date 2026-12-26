@@ -33,6 +33,16 @@ import { SubagentsPanel } from "./SubagentsPanel";
 //   conteúdo original, com lock contra clique duplo);
 // - toggle de largura normal/largo no header, persistido em localStorage;
 // - Markdown seguro nas respostas assistant (MarkdownContent).
+// Fase 3:
+// - barra de uso de contexto no header (tokensInput + tokensCacheRead do
+//   último turno da sessão atual vs limite do modelo — GET /api/agents/:id/chat
+//   devolve `context`; destaque âmbar ~75% e rose ~90%; omitida sem limite
+//   cadastrado);
+// - botão "Nova sessão" (POST /api/agents/:id/new-session): histórico
+//   preservado + divisor "— Nova sessão —" + barra zerada;
+// - divisores de sessão/compactação: mensagens role 'system' renderizam como
+//   régua centralizada, nunca bolha;
+// - gate de aprovação direto no banner (AgentStatusBanner: Aprovar/Rejeitar).
 
 // Merge histórico × mensagem otimista: a ordem do servidor manda; mensagens
 // locais ainda ausentes do snapshot (POST 201 chegou antes de um loadHistory
@@ -42,6 +52,31 @@ function mergeMessages(server: ChatMessage[], local: ChatMessage[]): ChatMessage
   const serverIds = new Set(server.map((m) => m.id));
   const extra = local.filter((m) => !serverIds.has(m.id));
   return extra.length > 0 ? [...server, ...extra] : server;
+}
+
+// Uso de contexto da barra do header (Fase 3): tokens usados na sessão atual
+// vs limite do modelo. O servidor calcula (services/contextUsage.ts); null
+// quando o agente não tem limite cadastrado — a barra é omitida.
+type ContextUsage = { usedTokens: number; limit: number | null };
+
+// Formato da barra: "42k / 131k" (k inteiro — o formatTokenCount das bolhas
+// usa 1 decimal, que deixaria "131.1k" onde se espera "131k").
+function formatContextTokens(value: number): string {
+  return value >= 1000 ? `${Math.round(value / 1000)}k` : String(value);
+}
+
+// Divisor de sessão/compactação (mensagens role 'system'): régua centralizada
+// com o texto do servidor ("— Nova sessão —" / "— Contexto compactado —").
+function ChatSessionDivider({ content }: { content: string }) {
+  return (
+    <div className="flex items-center gap-3 py-0.5" role="separator">
+      <div className="h-px flex-1 bg-slate-800" aria-hidden />
+      <span className="shrink-0 text-[10px] uppercase tracking-wider text-slate-500">
+        {content}
+      </span>
+      <div className="h-px flex-1 bg-slate-800" aria-hidden />
+    </div>
+  );
 }
 
 // Largura do drawer persistida (normal/largo) — mesma convenção de chave do
@@ -62,6 +97,10 @@ export function AgentChatDrawer({ agentId, onClose }: { agentId: string; onClose
   const [mode, setMode] = useState<"chat" | "config">("chat");
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [subagents, setSubagents] = useState<SubagentInfo[]>([]);
+  // Fase 3: uso de contexto da barra (GET devolve `context`; null até a
+  // primeira carga ou sem limite cadastrado) + lock do botão "Nova sessão".
+  const [context, setContext] = useState<ContextUsage | null>(null);
+  const [newSessionPending, setNewSessionPending] = useState(false);
   const [loading, setLoading] = useState(true);
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
@@ -109,11 +148,15 @@ export function AgentChatDrawer({ agentId, onClose }: { agentId: string; onClose
       const result = await getJson<{
         messages: ChatMessage[];
         subagents?: SubagentInfo[];
+        context?: ContextUsage;
       }>(`/api/agents/${agentId}/chat`);
       // Merge (não replace): um loadHistory defasado não apaga a mensagem
       // otimista recém-anexada pelo send().
       setMessages((current) => mergeMessages(result.messages, current));
       setSubagents(result.subagents ?? []);
+      // Fase 3: a barra acompanha o histórico (chat.done recarrega e o
+      // turno novo reporta os tokens reais da sessão atual).
+      setContext(result.context ?? null);
       setError(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -126,6 +169,7 @@ export function AgentChatDrawer({ agentId, onClose }: { agentId: string; onClose
     setLoading(true);
     setMessages([]); // troca de agente: não mesclar mensagens do agente anterior
     setSubagents([]); // ... nem subagentes de um turno anterior
+    setContext(null); // ... nem a barra de contexto do agente anterior
     atBottomRef.current = true; // ... e recomeça ancorado no fundo
     setShowJump(false);
     void loadHistory();
@@ -214,11 +258,14 @@ export function AgentChatDrawer({ agentId, onClose }: { agentId: string; onClose
 
   async function refreshSubagents() {
     try {
-      const result = await getJson<{ messages: ChatMessage[]; subagents?: SubagentInfo[] }>(
-        `/api/agents/${agentId}/chat`,
-      );
+      const result = await getJson<{
+        messages: ChatMessage[];
+        subagents?: SubagentInfo[];
+        context?: ContextUsage;
+      }>(`/api/agents/${agentId}/chat`);
       setSubagents(result.subagents ?? []);
       setMessages((current) => mergeMessages(result.messages, current));
+      if (result.context) setContext(result.context);
     } catch {
       // card de subagentes é acompanhamento do turno: falha não trava o chat
     }
@@ -280,10 +327,43 @@ export function AgentChatDrawer({ agentId, onClose }: { agentId: string; onClose
     }
   }
 
+  // Nova sessão (Fase 3): o servidor preserva o histórico, grava o divisor
+  // "— Nova sessão —" e rotaciona a sessão ativa do agente — o próximo turno
+  // cria sessão limpa no motor. O marcador volta no corpo: anexa na hora
+  // (dedup por id) e zera a barra; o chat.done que o scheduler publica
+  // re-sincroniza tudo de qualquer drawer aberto. 409 (turno em andamento /
+  // fila) vira erro visível — cancele antes com Parar.
+  async function handleNewSession() {
+    if (newSessionPending) return;
+    setNewSessionPending(true);
+    setError(null);
+    try {
+      const result = await postJson<{
+        ok: boolean;
+        message: ChatMessage;
+        context: ContextUsage;
+      }>(`/api/agents/${agentId}/new-session`);
+      setMessages((current) =>
+        current.some((m) => m.id === result.message.id)
+          ? current
+          : [...current, result.message],
+      );
+      setContext(result.context);
+      resetChatStream(agentId);
+      scrollToBottom(true);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setNewSessionPending(false);
+    }
+  }
+
   const state = agent?.state ?? "idle";
   const running = stream?.running ?? false;
   // Total acumulado do chat (soma dos tokens_total das mensagens assistant).
   const totalTokens = messages.reduce((sum, m) => sum + (m.tokensTotal ?? 0), 0);
+  // Percentual da barra de contexto (pode passar de 100: o render limita).
+  const contextPct = context?.limit ? (context.usedTokens / context.limit) * 100 : 0;
 
   return (
     <div className="fixed inset-0 z-40 flex justify-end">
@@ -299,52 +379,85 @@ export function AgentChatDrawer({ agentId, onClose }: { agentId: string; onClose
         }`}
       >
         {/* Header */}
-        <div className="flex items-center justify-between gap-2 border-b border-slate-800 px-4 py-3">
-          <div className="min-w-0">
-            <div className="flex items-center gap-2">
-              <h3 className="truncate text-sm font-semibold">{agent?.name ?? agentId}</h3>
-              <Badge tone={AGENT_STATE_TONES[state] ?? "neutral"} dot>
-                {AGENT_STATE_LABELS[state] ?? state}
-              </Badge>
+        <div className="border-b border-slate-800 px-4 py-3">
+          <div className="flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <div className="flex items-center gap-2">
+                <h3 className="truncate text-sm font-semibold">{agent?.name ?? agentId}</h3>
+                <Badge tone={AGENT_STATE_TONES[state] ?? "neutral"} dot>
+                  {AGENT_STATE_LABELS[state] ?? state}
+                </Badge>
+              </div>
+              <p className="truncate text-[11px] text-slate-500">
+                {agent?.roleTitle ?? ""}
+                {/* Mensagem-base no subtítulo; durante espera o banner assume */}
+                {agent?.stateMessage && !agent.waitingReason ? ` — ${agent.stateMessage}` : ""}
+                {totalTokens > 0 ? ` · ${formatTokenCount(totalTokens)} tokens` : ""}
+              </p>
             </div>
-            <p className="truncate text-[11px] text-slate-500">
-              {agent?.roleTitle ?? ""}
-              {/* Mensagem-base no subtítulo; durante espera o banner assume */}
-              {agent?.stateMessage && !agent.waitingReason ? ` — ${agent.stateMessage}` : ""}
-              {totalTokens > 0 ? ` · ${formatTokenCount(totalTokens)} tokens` : ""}
-            </p>
-          </div>
-          <div className="flex shrink-0 items-center gap-2">
-            <button
-              type="button"
-              onClick={toggleWidth}
-              title={wide ? "voltar à largura normal" : "ampliar a largura do chat"}
-              aria-label={wide ? "voltar à largura normal" : "ampliar a largura do chat"}
-              className="rounded-md border border-slate-700 px-2 py-1 text-xs text-slate-300 hover:bg-slate-800"
-            >
-              {wide ? "normal" : "largo"}
-            </button>
-            {agent && (
+            <div className="flex shrink-0 items-center gap-2">
               <button
                 type="button"
-                onClick={() => setMode(mode === "chat" ? "config" : "chat")}
+                onClick={() => void handleNewSession()}
+                disabled={newSessionPending || running || notRunnable}
+                title="nova sessão de chat — o histórico fica preservado e a conversa recomeça do zero"
+                className="rounded-md border border-slate-700 px-2 py-1 text-xs text-slate-300 hover:bg-slate-800 disabled:opacity-50"
+              >
+                {newSessionPending ? "…" : "Nova sessão"}
+              </button>
+              <button
+                type="button"
+                onClick={toggleWidth}
+                title={wide ? "voltar à largura normal" : "ampliar a largura do chat"}
+                aria-label={wide ? "voltar à largura normal" : "ampliar a largura do chat"}
                 className="rounded-md border border-slate-700 px-2 py-1 text-xs text-slate-300 hover:bg-slate-800"
               >
-                {mode === "chat" ? "Configurar" : "Chat"}
+                {wide ? "normal" : "largo"}
               </button>
-            )}
-            <button
-              type="button"
-              onClick={onClose}
-              className="rounded-md border border-slate-700 px-2 py-1 text-xs text-slate-400 hover:bg-slate-800"
-            >
-              fechar
-            </button>
+              {agent && (
+                <button
+                  type="button"
+                  onClick={() => setMode(mode === "chat" ? "config" : "chat")}
+                  className="rounded-md border border-slate-700 px-2 py-1 text-xs text-slate-300 hover:bg-slate-800"
+                >
+                  {mode === "chat" ? "Configurar" : "Chat"}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={onClose}
+                className="rounded-md border border-slate-700 px-2 py-1 text-xs text-slate-400 hover:bg-slate-800"
+              >
+                fechar
+              </button>
+            </div>
           </div>
+          {/* Barra de uso de contexto (Fase 3): tokens da sessão atual vs
+              limite do modelo. Omitida sem limite cadastrado; destaque âmbar
+              a partir de ~75% e rose a partir de ~90%. */}
+          {context?.limit ? (
+            <div
+              className="mt-2 flex items-center gap-2"
+              title={`contexto da sessão atual: ${formatContextTokens(context.usedTokens)} de ${formatContextTokens(context.limit)} tokens`}
+            >
+              <div className="h-1 min-w-0 flex-1 overflow-hidden rounded-full bg-slate-800">
+                <div
+                  className={`h-full rounded-full transition-[width] ${
+                    contextPct >= 90 ? "bg-rose-400" : contextPct >= 75 ? "bg-amber-400" : "bg-indigo-400"
+                  }`}
+                  style={{ width: `${Math.min(100, contextPct)}%` }}
+                />
+              </div>
+              <span className="shrink-0 text-[10px] tabular-nums text-slate-500">
+                {formatContextTokens(context.usedTokens)} / {formatContextTokens(context.limit)}
+              </span>
+            </div>
+          ) : null}
         </div>
 
-        {/* Banner de espera ao vivo (fila/dependência/aprovação/subagentes) */}
-        <AgentStatusBanner agent={agent} />
+        {/* Banner de espera ao vivo (fila/dependência/aprovação/subagentes).
+            key=agentId: estado interno (gate em edição) não vaza entre agentes. */}
+        <AgentStatusBanner key={agentId} agent={agent} />
 
         {mode === "config" && agent ? (
           /* Modo Configurar: editor do agente (ex-aba Agentes) */
@@ -383,14 +496,20 @@ export function AgentChatDrawer({ agentId, onClose }: { agentId: string; onClose
                   </p>
                 )}
 
-                {messages.map((message) => (
-                  <ChatMessageBubble
-                    key={message.id}
-                    message={message}
-                    onRetry={retry}
-                    retryBusy={retryPending || sending || notRunnable}
-                  />
-                ))}
+                {/* role 'system' = divisor de sessão/compactação (régua
+                    centralizada, nunca bolha); demais vão para a bolha. */}
+                {messages.map((message) =>
+                  message.role === "system" ? (
+                    <ChatSessionDivider key={message.id} content={message.content} />
+                  ) : (
+                    <ChatMessageBubble
+                      key={message.id}
+                      message={message}
+                      onRetry={retry}
+                      retryBusy={retryPending || sending || notRunnable}
+                    />
+                  ),
+                )}
 
                 {/* Bolha de streaming (resposta em andamento + atividades ao vivo) */}
                 {running && (

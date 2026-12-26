@@ -37,6 +37,9 @@ export const sseEventSchema = z.discriminatedUnion("type", [
       stateMessage: z.string().nullable().optional(),
       waitingForAgentId: z.string().nullable().optional(),
       waitingReason: waitingReasonSchema.nullable().optional(),
+      // Fase 3: task em gate quando waitingReason === 'approval' (o chat
+      // oferece Aprovar/Rejeitar direto no banner).
+      waitingTaskId: z.string().nullable().optional(),
     }),
   }),
   z.object({

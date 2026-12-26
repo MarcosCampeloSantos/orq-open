@@ -70,6 +70,8 @@ export const createDemandInputSchema = z.object({
 export type CreateDemandInput = z.infer<typeof createDemandInputSchema>;
 
 export const rejectTaskInputSchema = z.object({
-  feedback: z.string().min(1),
+  // Fase 3: motivo opcional (gate direto no chat envia "" quando o usuário
+  // apenas quer rejeitar sem justificar). DemandsTab sempre envia texto.
+  feedback: z.string().default(""),
 });
 export type RejectTaskInput = z.infer<typeof rejectTaskInputSchema>;

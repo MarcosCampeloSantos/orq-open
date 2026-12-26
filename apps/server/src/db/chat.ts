@@ -110,3 +110,29 @@ export function createAssistantChatMessage(
 export function setChatMessageStatus(id: string, status: string): void {
   queryRun("UPDATE chat_messages SET status = ? WHERE id = ?", status, id);
 }
+
+// Mensagem de sistema (Fase 3): divisores de sessão do histórico
+// ("— Nova sessão —" / "— Contexto compactado —"). role TEXT sem CHECK na
+// migration v1 — 'system' não exige alteração de schema. status 'done'
+// (divisor não tem ciclo de vida). listPendingChatMessages só coleta
+// role='user': marcador NUNCA entra na fila do scheduler.
+export function createSystemChatMessage(
+  agentId: string,
+  content: string,
+  directory?: string | null,
+): ChatMessage {
+  const id = `chat_${randomUUID()}`;
+  const now = new Date().toISOString();
+  queryRun(
+    `INSERT INTO chat_messages (id, agent_id, role, content, status, directory, created_at)
+     VALUES (?, ?, 'system', ?, 'done', ?, ?)`,
+    id,
+    agentId,
+    content,
+    directory ?? null,
+    now,
+  );
+  const created = getChatMessage(id);
+  if (!created) throw new Error(`Falha ao criar mensagem de sistema para '${agentId}'`);
+  return created;
+}

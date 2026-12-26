@@ -10,6 +10,9 @@ export type AgentWaitingState = {
   // Agente de quem se espera (provider da fila / etapa upstream). Null em
   // approval/subagent (não depende de outro agente do app).
   forAgentId: string | null;
+  // Fase 3: task em gate quando reason === 'approval' (o banner do chat usa
+  // para expor Aprovar/Rejeitar via POST /api/tasks/:id/*). Null nos demais.
+  taskId: string | null;
   // Mensagem humana exibida (stateMessage do evento agent.state).
   message: string;
 };

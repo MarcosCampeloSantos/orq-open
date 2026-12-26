@@ -145,6 +145,9 @@ export function toAgentConfig(row: AgentRow): AgentConfig {
     stateMessage: waiting?.message ?? (row.state_message ?? null),
     waitingForAgentId: waiting?.forAgentId ?? null,
     waitingReason: waiting?.reason ?? null,
+    // Fase 3: task em gate (espera 'approval') — o banner do chat usa para
+    // Aprovar/Rejeitar direto. Memória do scheduler (sem coluna SQLite).
+    waitingTaskId: waiting?.taskId ?? null,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
