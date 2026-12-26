@@ -12,6 +12,9 @@ import { getJson } from "../api";
 
 export type ConnectionState = "connecting" | "connected" | "disconnected";
 
+// Ciclo de vida do side-car (espelha o enum do evento SSE "sidecar.status").
+export type SidecarLifeState = "offline" | "starting" | "ready" | "error";
+
 export type ChatToolCall = { tool: string; phase: string };
 
 export type ChatStream = {
@@ -33,6 +36,8 @@ type OrqStore = {
   hydrating: boolean;
   hydrateError: string | null;
   connection: ConnectionState;
+  // Estado de vida do side-car (seed via GET /api/status + evento SSE).
+  sidecarStatus: SidecarLifeState | null;
   chatStreams: Record<string, ChatStream>;
   // contador por agente: incrementa a cada chat.done (o drawer usa como
   // gatilho para recarregar o histórico persistido).
@@ -44,6 +49,9 @@ type OrqStore = {
   startEvents: () => void;
   resetChatStream: (agentId: string) => void;
   clearChatStream: (agentId: string) => void;
+  setSidecarStatus: (status: SidecarLifeState | null) => void;
+  // Remove handoffs com mais de maxAgeMs (usado pelas linhas de handoff 3D).
+  pruneHandoffs: (maxAgeMs: number) => void;
 };
 
 const EMPTY_STREAM: ChatStream = { text: "", running: false, tools: [] };
@@ -57,6 +65,7 @@ export const useOrqStore = create<OrqStore>()((set, get) => ({
   hydrating: false,
   hydrateError: null,
   connection: "connecting",
+  sidecarStatus: null,
   chatStreams: {},
   chatDoneSeq: {},
   lastHandoffs: [],
@@ -167,6 +176,9 @@ export const useOrqStore = create<OrqStore>()((set, get) => ({
       }
 
       case "sidecar.status":
+        set({ sidecarStatus: event.payload.status });
+        return;
+
       case "log":
         // Status tab faz polling próprio; logs ficam no servidor.
         return;
@@ -195,6 +207,16 @@ export const useOrqStore = create<OrqStore>()((set, get) => ({
 
   clearChatStream: (agentId) =>
     set({ chatStreams: { ...get().chatStreams, [agentId]: { ...EMPTY_STREAM, running: false } } }),
+
+  setSidecarStatus: (status) => set({ sidecarStatus: status }),
+
+  pruneHandoffs: (maxAgeMs) => {
+    const cutoff = Date.now() - maxAgeMs;
+    const current = get().lastHandoffs;
+    const kept = current.filter((item) => item.at >= cutoff);
+    // Só re-renderiza se algo realmente expirou.
+    if (kept.length !== current.length) set({ lastHandoffs: kept });
+  },
 }));
 
 // Refetch debounced do snapshot completo (task.updated/handoff são deltas).

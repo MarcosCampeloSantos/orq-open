@@ -12,4 +12,16 @@ export default defineConfig({
       },
     },
   },
+  build: {
+    rollupOptions: {
+      output: {
+        // Bundle organizado: three e @react-three ficam em chunks separados
+        // (carregados só quando a aba Escritório 3D é montada).
+        manualChunks(id) {
+          if (/node_modules[\\/]three[\\/]/.test(id)) return "three";
+          if (/node_modules[\\/]@react-three[\\/]/.test(id)) return "react-three";
+        },
+      },
+    },
+  },
 });

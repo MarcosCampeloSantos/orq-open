@@ -1,76 +1,322 @@
-import type { AgentConfig, AppStateSnapshot } from "@orq-open/shared";
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { AgentConfig, ServerStatus } from "@orq-open/shared";
 import { getJson } from "../api";
-import { useApi } from "../hooks";
+import { useOrqStore } from "../store/useOrqStore";
+import { AgentChatDrawer } from "../features/chat/AgentChatDrawer";
+import { OfficeScene, type OfficeControls } from "../scene/OfficeScene";
+import { WebGLErrorBoundary, isWebGLAvailable } from "../scene/WebGLErrorBoundary";
+import { STATE_COLORS, stateVisual, isActiveState } from "../scene/stateColors";
 
-// Escritório: placeholder da visão 3D. Por enquanto mostra as mesas (desk
-// position) dos agentes em um grid 2D derivado de (x, z).
+// Aba Escritório (Etapa 6): escritório 3D low-poly com fallback 2D.
+// - Estado 100% via useOrqStore (snapshot + SSE ao vivo + handoffs + side-car);
+// - clicar em um agente (3D ou 2D) destaca a estação e abre o AgentChatDrawer;
+// - HUD compacta: status ao vivo, legenda de cores, reset de câmera, toggle 3D/2D.
+
+const MODE_STORAGE_KEY = "orq-office-mode";
+
+type ViewMode = "3d" | "2d";
+
+function readStoredMode(): ViewMode {
+  try {
+    return localStorage.getItem(MODE_STORAGE_KEY) === "2d" ? "2d" : "3d";
+  } catch {
+    return "3d";
+  }
+}
+
 export function OfficeTab() {
-  const { data, error, loading, refresh } = useApi(() => getJson<AppStateSnapshot>("/api/state"));
+  const snapshot = useOrqStore((s) => s.snapshot);
+  const connection = useOrqStore((s) => s.connection);
+  const sidecarStatus = useOrqStore((s) => s.sidecarStatus);
+  const setSidecarStatus = useOrqStore((s) => s.setSidecarStatus);
 
-  if (loading) return <Placeholder text="carregando escritório…" />;
-  if (error) return <ErrorPanel message={error} onRetry={refresh} />;
-  if (!data) return null;
+  const [mode, setMode] = useState<ViewMode>(readStoredMode);
+  // Motivo do fallback 2D (WebGL indisponível/perdido/erro de render); null = 3D saudável.
+  const [webglIssue, setWebglIssue] = useState<string | null>(null);
+  const [selectedAgentId, setSelectedAgentId] = useState<string | null>(null);
+  const controlsRef = useRef<OfficeControls | null>(null);
 
-  const agents = data.agents;
-  const rows = Array.from(new Set(agents.map((agent) => agent.deskPosition.z))).sort((a, b) => a - b);
-  const cols = Array.from(new Set(agents.map((agent) => agent.deskPosition.x))).sort((a, b) => a - b);
+  // Seed do side-car (o SSE mantém atualizado depois disso).
+  useEffect(() => {
+    let cancelled = false;
+    getJson<ServerStatus>("/api/status")
+      .then((status) => {
+        if (cancelled) return;
+        setSidecarStatus(
+          status.sidecar.ready ? "ready" : status.sidecar.running ? "starting" : "offline",
+        );
+      })
+      .catch(() => {
+        // API fora do ar: HUD mostra "offline" (estado inicial null).
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [setSidecarStatus]);
+
+  // Sem WebGL (GPU bloqueada/ausente): direto para o plano 2D.
+  useEffect(() => {
+    if (!isWebGLAvailable()) {
+      setWebglIssue("WebGL indisponível neste dispositivo — exibindo plano 2D.");
+    }
+  }, []);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(MODE_STORAGE_KEY, mode);
+    } catch {
+      // modo não persistido: sem impacto.
+    }
+  }, [mode]);
+
+  const handleContextLost = useCallback((reason: string) => {
+    setWebglIssue(reason);
+  }, []);
+
+  const handleBoundaryFallback = useCallback((reason: string) => {
+    setWebglIssue(`falha ao renderizar a cena 3D: ${reason}`);
+  }, []);
+
+  const agents = snapshot?.agents ?? [];
+  const activeCount = agents.filter((agent) => agent.enabled && isActiveState(agent.state)).length;
+  const use3D = mode === "3d" && webglIssue === null;
 
   return (
     <section className="space-y-4">
       <header>
         <h2 className="text-xl font-semibold">Escritório</h2>
         <p className="text-sm text-slate-400">
-          Vista 3D chega em etapa futura; abaixo, o layout atual das mesas.
+          {use3D
+            ? "Visão 3D low-poly do departamento — clique em uma estação para abrir o chat."
+            : "Plano 2D do escritório — clique em um agente para abrir o chat."}
         </p>
       </header>
 
-      <div className="rounded-xl border border-slate-800 bg-slate-900 p-6">
-        {rows.length === 0 ? (
-          <p className="text-sm text-slate-400">Nenhum agente no escritório.</p>
+      <div className="relative h-[560px] overflow-hidden rounded-xl border border-slate-800 bg-slate-900">
+        {use3D ? (
+          <WebGLErrorBoundary onFallback={handleBoundaryFallback}>
+            <OfficeScene
+              agents={agents}
+              selectedAgentId={selectedAgentId}
+              sidecarStatus={sidecarStatus}
+              onSelectAgent={setSelectedAgentId}
+              controlsRef={controlsRef}
+              onContextLost={handleContextLost}
+            />
+          </WebGLErrorBoundary>
         ) : (
-          <div className="space-y-8">
-            {rows.map((z) => (
-              <div key={z} className="flex gap-6">
-                {cols.map((x) => {
-                  const agent = agents.find(
-                    (candidate) =>
-                      candidate.deskPosition.x === x && candidate.deskPosition.z === z,
-                  );
-                  return <Desk key={`${x}:${z}`} agent={agent ?? null} x={x} z={z} />;
-                })}
-              </div>
+          <FlatOfficeGrid
+            agents={agents}
+            selectedAgentId={selectedAgentId}
+            onSelectAgent={setSelectedAgentId}
+          />
+        )}
+
+        {/* HUD: status ao vivo */}
+        <div className="pointer-events-none absolute left-3 top-3 z-20 flex flex-wrap items-center gap-2 text-[11px]">
+          <span className="flex items-center gap-1.5 rounded-full border border-slate-700/70 bg-slate-900/85 px-2.5 py-1">
+            <span
+              aria-hidden
+              className={`inline-block h-2 w-2 rounded-full ${
+                connection === "connected"
+                  ? "bg-emerald-400"
+                  : connection === "connecting"
+                    ? "animate-pulse bg-amber-400"
+                    : "bg-red-400"
+              }`}
+            />
+            <span className="text-slate-300">
+              {connection === "connected" ? "SSE ok" : connection === "connecting" ? "SSE…" : "SSE offline"}
+            </span>
+          </span>
+          <span className="flex items-center gap-1.5 rounded-full border border-slate-700/70 bg-slate-900/85 px-2.5 py-1">
+            <span
+              aria-hidden
+              className={`inline-block h-2 w-2 rounded-full ${
+                sidecarStatus === "ready"
+                  ? "bg-emerald-400"
+                  : sidecarStatus === "starting"
+                    ? "animate-pulse bg-amber-400"
+                    : sidecarStatus === "error"
+                      ? "bg-red-400"
+                      : "bg-slate-500"
+              }`}
+            />
+            <span className="text-slate-300">side-car: {sidecarStatus ?? "offline"}</span>
+          </span>
+          <span className="rounded-full border border-slate-700/70 bg-slate-900/85 px-2.5 py-1 text-slate-300">
+            {agents.length} agente(s) · {activeCount} em atividade
+          </span>
+        </div>
+
+        {/* HUD: ações */}
+        <div className="absolute right-3 top-3 z-20 flex items-center gap-2">
+          {use3D && (
+            <button
+              type="button"
+              onClick={() => controlsRef.current?.reset()}
+              className="rounded-md border border-slate-700 bg-slate-900/85 px-2.5 py-1 text-[11px] text-slate-300 hover:bg-slate-800"
+            >
+              Resetar câmera
+            </button>
+          )}
+          <div className="flex overflow-hidden rounded-md border border-slate-700">
+            {(["3d", "2d"] as const).map((option) => (
+              <button
+                key={option}
+                type="button"
+                onClick={() => setMode(option)}
+                aria-pressed={mode === option}
+                className={`px-2.5 py-1 text-[11px] font-semibold uppercase ${
+                  mode === option
+                    ? "bg-indigo-500/25 text-indigo-200"
+                    : "bg-slate-900/85 text-slate-400 hover:bg-slate-800"
+                }`}
+              >
+                {option}
+              </button>
             ))}
           </div>
+        </div>
+
+        {/* HUD: aviso de fallback */}
+        {webglIssue && (
+          <div className="absolute left-3 top-12 z-20 max-w-[70%] rounded-md border border-amber-500/40 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-300">
+            {webglIssue}{" "}
+            <button
+              type="button"
+              onClick={() => {
+                setWebglIssue(null);
+                setMode("3d");
+              }}
+              className="underline hover:text-amber-200"
+            >
+              tentar 3D de novo
+            </button>
+          </div>
         )}
+
+        {/* HUD: legenda discreta de cores/estados */}
+        <div className="pointer-events-none absolute bottom-3 left-3 z-20 flex max-w-[calc(100%-1.5rem)] flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border border-slate-700/70 bg-slate-900/85 px-3 py-1.5">
+          {Object.entries(STATE_COLORS).map(([state, visual]) => (
+            <span key={state} className="flex items-center gap-1 text-[10px] text-slate-400">
+              <span
+                aria-hidden
+                className="inline-block h-2 w-2 rounded-full"
+                style={{ backgroundColor: visual.color }}
+              />
+              {visual.label}
+            </span>
+          ))}
+        </div>
       </div>
+
+      {selectedAgentId && (
+        <AgentChatDrawer agentId={selectedAgentId} onClose={() => setSelectedAgentId(null)} />
+      )}
     </section>
   );
 }
 
-function Desk({ agent, x, z }: { agent: AgentConfig | null; x: number; z: number }) {
+// Fallback 2D leve: grade derivada de (x, z) — mesma interação do 3D
+// (clicar destaca o agente e abre o chat).
+function FlatOfficeGrid({
+  agents,
+  selectedAgentId,
+  onSelectAgent,
+}: {
+  agents: AgentConfig[];
+  selectedAgentId: string | null;
+  onSelectAgent: (agentId: string) => void;
+}) {
+  if (agents.length === 0) {
+    return (
+      <div className="flex h-full items-center justify-center">
+        <p className="text-sm text-slate-400">Nenhum agente no escritório.</p>
+      </div>
+    );
+  }
+
+  const rows = Array.from(new Set(agents.map((agent) => agent.deskPosition.z))).sort((a, b) => a - b);
+  const cols = Array.from(new Set(agents.map((agent) => agent.deskPosition.x))).sort((a, b) => a - b);
+
+  return (
+    <div className="h-full overflow-y-auto p-6">
+      <div className="space-y-6">
+        {rows.map((z) => (
+          <div key={z} className="flex flex-wrap gap-5">
+            {cols.map((x) => {
+              const agent = agents.find(
+                (candidate) =>
+                  candidate.deskPosition.x === x && candidate.deskPosition.z === z,
+              );
+              return (
+                <FlatDesk
+                  key={`${x}:${z}`}
+                  agent={agent ?? null}
+                  x={x}
+                  z={z}
+                  selected={agent?.id === selectedAgentId}
+                  onSelectAgent={onSelectAgent}
+                />
+              );
+            })}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function FlatDesk({
+  agent,
+  x,
+  z,
+  selected,
+  onSelectAgent,
+}: {
+  agent: AgentConfig | null;
+  x: number;
+  z: number;
+  selected: boolean;
+  onSelectAgent: (agentId: string) => void;
+}) {
   if (!agent) {
     return (
-      <div className="flex h-28 w-44 items-center justify-center rounded-lg border border-dashed border-slate-700 text-xs text-slate-600">
+      <div className="flex h-24 w-44 items-center justify-center rounded-lg border border-dashed border-slate-700 text-xs text-slate-600">
         mesa vazia ({x}, {z})
       </div>
     );
   }
+  const visual = stateVisual(agent.state);
   return (
-    <div
-      className={`flex h-28 w-44 flex-col justify-between rounded-lg border p-3 ${
-        agent.enabled
-          ? "border-indigo-500/40 bg-indigo-500/10"
-          : "border-slate-700 bg-slate-800/40 opacity-60"
+    <button
+      type="button"
+      onClick={() => onSelectAgent(agent.id)}
+      className={`flex h-24 w-44 flex-col justify-between rounded-lg border p-3 text-left transition-colors ${
+        selected
+          ? "border-indigo-400 ring-2 ring-indigo-400/60"
+          : agent.enabled
+            ? "border-slate-700 bg-slate-800/40 hover:border-indigo-500/40 hover:bg-indigo-500/10"
+            : "border-slate-700 bg-slate-800/40 opacity-60 hover:opacity-90"
       }`}
     >
       <div>
         <p className="text-sm font-semibold">{agent.name}</p>
         <p className="text-xs text-slate-400">{agent.roleTitle}</p>
       </div>
-      <p className="font-mono text-[10px] text-slate-500">
-        ({agent.deskPosition.x}, {agent.deskPosition.y}, {agent.deskPosition.z})
-      </p>
-    </div>
+      <div className="flex items-center justify-between">
+        <span
+          className="rounded-full px-1.5 py-0.5 text-[10px] font-medium"
+          style={{ backgroundColor: `${visual.color}1f`, color: visual.color }}
+        >
+          {visual.label}
+        </span>
+        {(!agent.providerId || !agent.modelId) && (
+          <span className="text-[10px] text-amber-400">⚠</span>
+        )}
+      </div>
+    </button>
   );
 }
 
