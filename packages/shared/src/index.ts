@@ -1,6 +1,6 @@
 export const APP_NAME = "orq-open";
 
-export const SCHEMA_VERSION = 1;
+export const SCHEMA_VERSION = 2;
 
 export * from "./providers.js";
 export * from "./agents.js";

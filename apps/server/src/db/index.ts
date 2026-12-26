@@ -19,8 +19,8 @@ db.exec("PRAGMA foreign_keys = ON;");
 
 type Row = Record<string, unknown>;
 
-export function queryAll<T>(sql: string): T[] {
-  return db.prepare(sql).all() as unknown as T[];
+export function queryAll<T>(sql: string, ...params: (string | number | null)[]): T[] {
+  return db.prepare(sql).all(...params) as unknown as T[];
 }
 
 export function queryGet<T>(sql: string, ...params: (string | number | null)[]): T | undefined {

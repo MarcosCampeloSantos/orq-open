@@ -1,10 +1,20 @@
 // Adapter HTTP/SSE do side-car OpenCode (`opencode serve` v2.6.7).
-// Descoberta validada empiricamente (discovery 9–15):
+// Descoberta validada empiricamente (discovery probes 1–5):
 // - Auth: HTTP Basic com username fixo "opencode" (senha local gerada pelo SidecarManager).
-// - Toda chamada exige o query param `location[directory]` apontando para o workspace
-//   isolado; sem ele o lookup de integrações devolve 404/e-lista vazia.
+// - Toda chamada exige o query param `location[directory]`; sessões de workflow
+//   podem viver em outro diretório (repoPath da demanda) — directory per-call.
+// - POST /api/session aceita {title, agent, model:{id,providerID}, location:{directory}};
+//   agente inexistente na config NÃO causa erro (200 + fallback do side-car).
+// - POST /api/session/{id}/prompt enfileira (delivery steer) e devolve a inbox message.
+// - POST /api/session/{id}/interrupt?resume=false para o turno; POST
+//   /api/experimental/session/{id}/wait bloqueia até a sessão parar ("returns at
+//   once when idle" — OpenAPI); GET /api/session/{id}/message lista mensagens.
+// - SSE /api/event: frames `data: {json}\n\n` SEM linha `event:` (tipo no campo
+//   `type` do JSON: session.text.delta, session.execution.succeeded etc.);
+//   heartbeat é comentário ":".
 // - Rotas usadas: /api/info, /api/provider, /api/model, /api/session,
-//   /api/session/{id}/prompt, /api/session/{id}/interrupt, /api/event (SSE),
+//   /api/session/{id}/prompt, /api/session/{id}/interrupt, /api/session/active,
+//   /api/experimental/session/{id}/wait, /api/session/{id}/message, /api/event,
 //   /api/integration, /api/credential, /api/config.
 
 export type SidecarHttpError = Error & { status: number; body: string };
@@ -90,10 +100,24 @@ export type SidecarConfigDocument = {
   } & Record<string, unknown>;
 };
 
+// Frame SSE real: `data: {id?,created?,type,data?}` — o tipo do evento fica no
+// campo `type` do JSON (não há linha `event:`).
 export type SidecarEventFrame = {
-  event: string;
-  data: unknown;
+  type: string;
+  data?: Record<string, unknown>;
   id?: string;
+  created?: number;
+};
+
+// Mensagem de sessão (GET /api/session/{id}/message): user traz payload.text;
+// assistant traz content[] com partes {type:"text",text}.
+export type SidecarSessionMessage = {
+  id?: string;
+  sessionID?: string;
+  type?: string;
+  time?: { created?: number };
+  payload?: { text?: string } & Record<string, unknown>;
+  content?: { type?: string; text?: string }[];
 };
 
 export type OpencodeAdapterOptions = {
@@ -121,9 +145,11 @@ export class OpencodeAdapter {
   }
 
   // URL com location[directory] em toda chamada (URLSearchParams codifica os colchetes).
-  private url(path: string): string {
+  // directory per-call: sessões de workflow usam o repoPath da demanda; o default
+  // é o workspace isolado.
+  private url(path: string, directory?: string): string {
     const url = new URL(path, this.opts.baseUrl);
-    url.searchParams.set("location[directory]", this.opts.directory);
+    url.searchParams.set("location[directory]", directory ?? this.opts.directory);
     return url.toString();
   }
 
@@ -132,8 +158,9 @@ export class OpencodeAdapter {
     path: string,
     body?: unknown,
     timeoutMs?: number,
+    directory?: string,
   ): Promise<T> {
-    const res = await fetch(this.url(path), {
+    const res = await fetch(this.url(path, directory), {
       method,
       headers: {
         Authorization: this.authHeader,
@@ -220,28 +247,104 @@ export class OpencodeAdapter {
     return res.data ?? [];
   }
 
-  // POST /api/session — cria sessão (id opcional para retry seguro).
+  // POST /api/session — cria sessão. Body real (probe 1–5):
+  // {title, agent, model:{id, providerID}, location:{directory}}.
+  // Agente inexistente na config isolada NÃO causa erro (o side-car cai no
+  // default) — a validação de agente é responsabilidade do scheduler.
   async createSession(input: {
     id?: string;
     title?: string;
+    agent?: string;
     model?: { id: string; providerID: string };
+    directory?: string;
   }): Promise<SidecarSessionInfo> {
-    const res = await this.request<{ data?: SidecarSessionInfo }>("POST", "/api/session", input);
+    const { directory, ...rest } = input;
+    const body: Record<string, unknown> = { ...rest };
+    if (directory) body.location = { directory };
+    const res = await this.request<{ data?: SidecarSessionInfo }>(
+      "POST",
+      "/api/session",
+      body,
+      undefined,
+      directory,
+    );
     if (res.data) return res.data;
     return input as SidecarSessionInfo;
   }
 
-  // POST /api/session/{id}/prompt — envia mensagem de texto.
-  async sendPrompt(sessionId: string, text: string): Promise<unknown> {
-    return this.request("POST", `/api/session/${encodeURIComponent(sessionId)}/prompt`, { text });
+  // POST /api/session/{id}/prompt — enfileira mensagem de texto (delivery
+  // padrão steer). Devolve a inbox message ({id, time:{created}}).
+  async sendPrompt(
+    sessionId: string,
+    text: string,
+    directory?: string,
+  ): Promise<{ id?: string; time?: { created?: number } }> {
+    const res = await this.request<{ data?: { id?: string; time?: { created?: number } } }>(
+      "POST",
+      `/api/session/${encodeURIComponent(sessionId)}/prompt`,
+      { text },
+      undefined,
+      directory,
+    );
+    return res.data ?? {};
   }
 
-  // POST /api/session/{id}/interrupt — interrompe a sessão (sem body).
-  async abortSession(sessionId: string): Promise<void> {
-    await this.request("POST", `/api/session/${encodeURIComponent(sessionId)}/interrupt`, undefined);
+  // POST /api/session/{id}/interrupt?resume=false — interrompe sem retomar
+  // itens pendentes. {interrupted:false} = nada estava rodando.
+  async abortSession(sessionId: string, directory?: string): Promise<boolean> {
+    const res = await this.request<{ interrupted?: boolean }>(
+      "POST",
+      `/api/session/${encodeURIComponent(sessionId)}/interrupt?resume=false`,
+      undefined,
+      undefined,
+      directory,
+    );
+    return Boolean(res.interrupted);
   }
 
-  // GET /api/event — stream SSE de eventos do workspace. Devolve função de unsubscribe.
+  // POST /api/experimental/session/{id}/wait — bloqueia até a sessão parar;
+  // 204 imediato quando ociosa. Timeout vira AbortError do fetch.
+  async waitSession(sessionId: string, directory?: string, timeoutMs = 5_000): Promise<void> {
+    await this.request(
+      "POST",
+      `/api/experimental/session/${encodeURIComponent(sessionId)}/wait`,
+      undefined,
+      timeoutMs,
+      directory,
+    );
+  }
+
+  // GET /api/session/active — {data: {sessionID: {type: "running"|...}}}.
+  async isSessionActive(sessionId: string, directory?: string): Promise<boolean> {
+    const res = await this.request<{ data?: Record<string, { type?: string }> }>(
+      "GET",
+      "/api/session/active",
+      undefined,
+      undefined,
+      directory,
+    );
+    return Boolean(res.data?.[sessionId]);
+  }
+
+  // GET /api/session/{id}/message — histórico da sessão (itens ainda na inbox
+  // não aparecem).assistant: content[{type:"text",text}].
+  async listSessionMessages(
+    sessionId: string,
+    directory?: string,
+  ): Promise<SidecarSessionMessage[]> {
+    const res = await this.request<{ data?: SidecarSessionMessage[] }>(
+      "GET",
+      `/api/session/${encodeURIComponent(sessionId)}/message`,
+      undefined,
+      undefined,
+      directory,
+    );
+    return res.data ?? [];
+  }
+
+  // GET /api/event — stream SSE de eventos do workspace. Devolve função de
+  // unsubscribe. Reconexão automática (backoff 1s→5s) enquanto ativo: o bridge
+  // do scheduler não pode perder frames por queda transitória do stream.
   subscribeEvents(
     onEvent: (frame: SidecarEventFrame) => void,
     onError?: (error: unknown) => void,
@@ -249,62 +352,101 @@ export class OpencodeAdapter {
     const controller = new AbortController();
 
     void (async () => {
-      try {
-        const res = await fetch(this.url("/api/event"), {
-          headers: { Authorization: this.authHeader, Accept: "text/event-stream" },
-          signal: controller.signal,
-        });
-        if (!res.ok || !res.body) {
-          throw makeHttpError(res.status, await res.text().catch(() => ""));
+      let attempt = 0;
+      while (!controller.signal.aborted) {
+        try {
+          await this.consumeEventStream(controller.signal, onEvent);
+          attempt = 0; // stream encerrou limpo (side-car parou): tenta de novo
+        } catch (error) {
+          if (controller.signal.aborted) break;
+          onError?.(error);
         }
-
-        const reader = res.body.getReader();
-        const decoder = new TextDecoder();
-        let buffer = "";
-
-        for (;;) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          buffer += decoder.decode(value, { stream: true });
-
-          // Frames SSE são separados por linha em branco.
-          let separator = buffer.indexOf("\n\n");
-          while (separator !== -1) {
-            const frame = buffer.slice(0, separator);
-            buffer = buffer.slice(separator + 2);
-            const parsed = parseSseFrame(frame);
-            if (parsed) onEvent(parsed);
-            separator = buffer.indexOf("\n\n");
-          }
-        }
-      } catch (error) {
-        if (!controller.signal.aborted) onError?.(error);
+        if (controller.signal.aborted) break;
+        attempt += 1;
+        await sleep(Math.min(1_000 * attempt, 5_000), controller.signal);
       }
     })();
 
     return () => controller.abort();
   }
+
+  private async consumeEventStream(
+    signal: AbortSignal,
+    onEvent: (frame: SidecarEventFrame) => void,
+  ): Promise<void> {
+    const res = await fetch(this.url("/api/event"), {
+      headers: { Authorization: this.authHeader, Accept: "text/event-stream" },
+      signal,
+    });
+    if (!res.ok || !res.body) {
+      throw makeHttpError(res.status, await res.text().catch(() => ""));
+    }
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+
+      // Frames SSE são separados por linha em branco.
+      let separator = buffer.indexOf("\n\n");
+      while (separator !== -1) {
+        const frame = buffer.slice(0, separator);
+        buffer = buffer.slice(separator + 2);
+        const parsed = parseSseFrame(frame);
+        if (parsed) onEvent(parsed);
+        separator = buffer.indexOf("\n\n");
+      }
+    }
+  }
 }
 
-// Interpreta um frame SSE ("event: X\ndata: {...}"): só emite quando há event+data.
+// Interpreta um frame SSE real: `data: {json}` com o tipo no campo `type`
+// (não há linha `event:`). Comentários (":" heartbeat) são ignorados.
 function parseSseFrame(frame: string): SidecarEventFrame | null {
-  let event: string | null = null;
-  let id: string | undefined;
   const dataLines: string[] = [];
 
   for (const line of frame.split("\n")) {
-    if (line.startsWith("event:")) event = line.slice(6).trim();
-    else if (line.startsWith("id:")) id = line.slice(3).trim();
-    else if (line.startsWith("data:")) dataLines.push(line.slice(5).trim());
+    if (line.startsWith(":")) continue; // heartbeat/comentário
+    if (line.startsWith("data:")) dataLines.push(line.slice(5).trim());
   }
 
-  if (!event || dataLines.length === 0) return null;
-  const raw = dataLines.join("\n");
-  let data: unknown = raw;
+  if (dataLines.length === 0) return null;
+  let parsed: unknown;
   try {
-    data = JSON.parse(raw);
+    parsed = JSON.parse(dataLines.join("\n"));
   } catch {
-    // data não-JSON: mantém como string.
+    return null;
   }
-  return { event, data, id };
+  if (!parsed || typeof parsed !== "object") return null;
+  const envelope = parsed as Record<string, unknown>;
+  if (typeof envelope.type !== "string") return null;
+
+  const data =
+    envelope.data && typeof envelope.data === "object"
+      ? (envelope.data as Record<string, unknown>)
+      : undefined;
+  return {
+    type: envelope.type,
+    data,
+    ...(typeof envelope.id === "string" ? { id: envelope.id } : {}),
+    ...(typeof envelope.created === "number" ? { created: envelope.created } : {}),
+  };
+}
+
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    signal?.addEventListener(
+      "abort",
+      () => {
+        clearTimeout(timer);
+        resolve();
+      },
+      { once: true },
+    );
+  });
 }

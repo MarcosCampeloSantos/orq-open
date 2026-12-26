@@ -1,9 +1,10 @@
-import type { AgentConfig, CreateAgentInput, UpdateAgentInput } from "@orq-open/shared";
+import type { AgentConfig, AgentState, CreateAgentInput, UpdateAgentInput } from "@orq-open/shared";
 import { queryAll, queryGet, queryRun } from "./index.js";
 import { toAgentConfig, type AgentRow } from "./mappers.js";
 
 const AGENT_COLUMNS = `id, name, role_title, system_prompt, provider_id, model_id, reasoning_effort,
-  allowed_tools, can_write_memory, desk_x, desk_y, desk_z, enabled, created_at, updated_at`;
+  allowed_tools, can_write_memory, desk_x, desk_y, desk_z, enabled, active_session_id, state,
+  state_message, created_at, updated_at`;
 
 export function listAgents(): AgentConfig[] {
   const rows = queryAll<AgentRow>(`SELECT ${AGENT_COLUMNS} FROM agents ORDER BY rowid`);
@@ -99,4 +100,46 @@ export function updateAgent(id: string, input: UpdateAgentInput): AgentConfig | 
 export function deleteAgent(id: string): boolean {
   const result = queryRun("DELETE FROM agents WHERE id = ?", id);
   return Number(result.changes) > 0;
+}
+
+// Runtime do agente (scheduler): estado vivo + sessão de chat ativa.
+// state_message = null limpa a mensagem; valores não informados são mantidos.
+export function getAgentRuntime(
+  id: string,
+): { activeSessionId: string | null; state: AgentState; stateMessage: string | null } | undefined {
+  const row = queryGet<AgentRow>(
+    `SELECT ${AGENT_COLUMNS} FROM agents WHERE id = ?`,
+    id,
+  );
+  if (!row) return undefined;
+  return {
+    activeSessionId: row.active_session_id,
+    state: toAgentConfig(row).state,
+    stateMessage: row.state_message,
+  };
+}
+
+export function setAgentRuntime(
+  id: string,
+  patch: { state?: AgentState; stateMessage?: string | null; activeSessionId?: string | null },
+): void {
+  const row = queryGet<AgentRow>(`SELECT ${AGENT_COLUMNS} FROM agents WHERE id = ?`, id);
+  if (!row) return;
+  const next: AgentRow = {
+    ...row,
+    state: patch.state ?? row.state,
+    state_message:
+      patch.stateMessage === undefined ? row.state_message : patch.stateMessage,
+    active_session_id:
+      patch.activeSessionId === undefined ? row.active_session_id : patch.activeSessionId,
+    updated_at: new Date().toISOString(),
+  };
+  queryRun(
+    `UPDATE agents SET state = ?, state_message = ?, active_session_id = ?, updated_at = ? WHERE id = ?`,
+    next.state,
+    next.state_message,
+    next.active_session_id,
+    next.updated_at,
+    id,
+  );
 }

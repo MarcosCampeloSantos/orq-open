@@ -1,5 +1,7 @@
 import type {
   AgentConfig,
+  AgentState,
+  ChatMessage,
   Demand,
   ProviderKind,
   ProviderModel,
@@ -41,6 +43,9 @@ export type AgentRow = {
   desk_y: number;
   desk_z: number;
   enabled: number;
+  active_session_id: string | null;
+  state: string;
+  state_message: string | null;
   created_at: string;
   updated_at: string;
 };
@@ -60,6 +65,7 @@ export type DemandRow = {
   description: string;
   status: string;
   workflow_id: string | null;
+  repo_path: string | null;
   created_at: string;
   updated_at: string;
 };
@@ -71,8 +77,23 @@ export type TaskRow = {
   agent_id: string | null;
   status: string;
   result: string | null;
+  priority: number;
+  feedback: string | null;
+  started_at: string | null;
+  finished_at: string | null;
+  error_message: string | null;
   created_at: string;
   updated_at: string;
+};
+
+export type ChatMessageRow = {
+  id: string;
+  agent_id: string;
+  role: string;
+  content: string;
+  status: string;
+  directory: string | null;
+  created_at: string;
 };
 
 function parseJson<T>(value: string): T {
@@ -115,6 +136,8 @@ export function toAgentConfig(row: AgentRow): AgentConfig {
       z: Number(row.desk_z),
     },
     enabled: Boolean(row.enabled),
+    state: row.state as AgentState,
+    stateMessage: row.state_message ?? null,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -138,6 +161,7 @@ export function toDemand(row: DemandRow): Demand {
     description: row.description,
     status: row.status as Demand["status"],
     workflowId: row.workflow_id ?? null,
+    repoPath: row.repo_path ?? null,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -151,7 +175,24 @@ export function toTask(row: TaskRow): Task {
     agentId: row.agent_id ?? null,
     status: row.status as Task["status"],
     result: row.result ?? null,
+    priority: Number(row.priority),
+    feedback: row.feedback ?? null,
+    startedAt: row.started_at ?? null,
+    finishedAt: row.finished_at ?? null,
+    errorMessage: row.error_message ?? null,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
+  };
+}
+
+export function toChatMessage(row: ChatMessageRow): ChatMessage {
+  return {
+    id: row.id,
+    agentId: row.agent_id,
+    role: row.role as ChatMessage["role"],
+    content: row.content,
+    status: row.status,
+    directory: row.directory ?? null,
+    createdAt: row.created_at,
   };
 }

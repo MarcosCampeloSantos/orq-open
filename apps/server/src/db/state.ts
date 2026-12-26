@@ -21,13 +21,15 @@ const PROVIDER_COLUMNS = `id, name, source, protocol, kind, base_url, api_key, m
   max_concurrency, configured, enabled, created_at, updated_at`;
 
 const AGENT_COLUMNS = `id, name, role_title, system_prompt, provider_id, model_id, reasoning_effort,
-  allowed_tools, can_write_memory, desk_x, desk_y, desk_z, enabled, created_at, updated_at`;
+  allowed_tools, can_write_memory, desk_x, desk_y, desk_z, enabled, active_session_id, state,
+  state_message, created_at, updated_at`;
 
 const WORKFLOW_COLUMNS = "id, name, steps, is_default, created_at, updated_at";
 
-const DEMAND_COLUMNS = "id, title, description, status, workflow_id, created_at, updated_at";
+const DEMAND_COLUMNS = "id, title, description, status, workflow_id, repo_path, created_at, updated_at";
 
-const TASK_COLUMNS = "id, demand_id, step_key, agent_id, status, result, created_at, updated_at";
+const TASK_COLUMNS = `id, demand_id, step_key, agent_id, status, result, priority, feedback,
+  started_at, finished_at, error_message, created_at, updated_at`;
 
 export function buildStateSnapshot(): AppStateSnapshot {
   return {

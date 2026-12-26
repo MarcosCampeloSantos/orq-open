@@ -2,13 +2,21 @@ import cors from "@fastify/cors";
 import Fastify from "fastify";
 import { APP_NAME } from "@orq-open/shared";
 import { registerAgentRoutes } from "./api/agents.js";
+import { registerChatRoutes } from "./api/chat.js";
+import { registerDemandRoutes } from "./api/demands.js";
+import { registerEventRoutes } from "./api/events.js";
 import { registerProviderRoutes } from "./api/providers.js";
 import { registerSidecarRoutes } from "./api/sidecar.js";
 import { registerStateRoutes } from "./api/state.js";
+import { registerTaskRoutes } from "./api/tasks.js";
 import { dbPath } from "./db/index.js";
 import { runMigrations } from "./db/migrations.js";
 import { seed } from "./db/seed.js";
+import { Orchestrator } from "./orchestrator/Orchestrator.js";
+import { Scheduler } from "./scheduler/Scheduler.js";
 import { SidecarManager } from "./sidecar/SidecarManager.js";
+import { EventBus } from "./services/EventBus.js";
+import { SidecarEventBridge } from "./services/SidecarEventBridge.js";
 
 const HOST = "127.0.0.1";
 const PORT = 3100;
@@ -33,16 +41,47 @@ const sidecar = new SidecarManager({
 
 await server.register(cors, { origin: DEV_SERVER_ORIGINS });
 
+// Núcleo de execução: hub de eventos -> ponte do stream do side-car ->
+// scheduler (fila + semáforos) -> orquestrador (workflow/gates/handoffs).
+const bus = new EventBus();
+const bridge = new SidecarEventBridge(sidecar, {
+  info: (msg) => server.log.info(msg),
+  warn: (msg) => server.log.warn(msg),
+});
+const scheduler = new Scheduler({
+  sidecar,
+  bus,
+  bridge,
+  logger: {
+    info: (msg) => server.log.info(msg),
+    warn: (msg) => server.log.warn(msg),
+  },
+});
+const orchestrator = new Orchestrator({
+  bus,
+  scheduler,
+  logger: {
+    info: (msg) => server.log.info(msg),
+    warn: (msg) => server.log.warn(msg),
+  },
+});
+
 registerStateRoutes(server, sidecar);
 registerAgentRoutes(server);
 registerProviderRoutes(server, sidecar);
 registerSidecarRoutes(server, sidecar);
+registerEventRoutes(server, bus);
+registerChatRoutes(server, scheduler);
+registerDemandRoutes(server, orchestrator);
+registerTaskRoutes(server, orchestrator);
 
 server.get("/api/health", async () => ({ ok: true, name: APP_NAME }));
 
 // Hook de encerramento registrado ANTES do listen: Fastify 5 recusa addHook
 // depois de iniciado (FST_ERR_INSTANCE_ALREADY_LISTENING) e o processo morre.
 server.addHook("onClose", async () => {
+  scheduler.stop();
+  bridge.stop();
   await sidecar.stop();
 });
 
@@ -62,6 +101,12 @@ try {
 } catch (error) {
   server.log.warn({ err: error }, "side-car não iniciou");
 }
+
+// Ponte + scheduler sobem mesmo com side-car fora: a ponte re-pola o status a
+// cada 2s e assina o stream quando ele ficar pronto; o tick do scheduler é
+// no-op enquanto não houver adapter (a fila persistente espera no SQLite).
+bridge.start();
+scheduler.start();
 
 // Shutdown limpo: SIGINT/SIGTERM fecham o Fastify (onClose derruba o side-car).
 sidecar.registerShutdownHandlers(async () => {

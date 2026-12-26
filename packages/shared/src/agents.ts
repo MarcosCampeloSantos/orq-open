@@ -31,10 +31,33 @@ export const agentConfigSchema = z.object({
   canWriteMemory: z.boolean(),
   deskPosition: deskPositionSchema,
   enabled: z.boolean(),
+  // Estado vivo do agente no scheduler (persistido em agents.state).
+  state: agentStateSchema,
+  stateMessage: z.string().nullable(),
   createdAt: z.string(),
   updatedAt: z.string(),
 });
 export type AgentConfig = z.infer<typeof agentConfigSchema>;
+
+// Mensagem de chat direto (2D) por agente — persistida em chat_messages.
+export const chatMessageSchema = z.object({
+  id: z.string(),
+  agentId: z.string(),
+  role: z.enum(["user", "assistant"]),
+  content: z.string(),
+  // user: pending|answered|failed|interrupted — assistant: done|failed.
+  status: z.string(),
+  directory: z.string().nullable(),
+  createdAt: z.string(),
+});
+export type ChatMessage = z.infer<typeof chatMessageSchema>;
+
+// Input do POST /api/agents/:id/chat (directory opcional: workspace do side-car).
+export const chatInputSchema = z.object({
+  content: z.string().min(1),
+  directory: z.string().optional(),
+});
+export type ChatInput = z.infer<typeof chatInputSchema>;
 
 export const createAgentInputSchema = z.object({
   id: z.string().min(1),

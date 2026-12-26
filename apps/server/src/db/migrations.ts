@@ -1,6 +1,47 @@
 import { countTable, db, queryRun } from "./index.js";
 
-type Migration = { version: number; name: string; sql: string };
+type Migration = { version: number; name: string; sql?: string; up?: () => void };
+
+// v2: scheduler + chat direto + metadados de execução (Etapa 5).
+// Idempotente de verdade: ALTER TABLE só quando a coluna não existe ainda
+// (PRAGMA table_info), CREATE sempre IF NOT EXISTS.
+function columnExists(table: string, column: string): boolean {
+  const rows = db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[];
+  return rows.some((row) => row.name === column);
+}
+
+function addColumn(table: string, column: string, definition: string): void {
+  if (columnExists(table, column)) return;
+  db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+}
+
+function upV2(): void {
+  addColumn("agents", "active_session_id", "TEXT");
+  addColumn("agents", "state", "TEXT NOT NULL DEFAULT 'idle'");
+  addColumn("agents", "state_message", "TEXT");
+
+  addColumn("tasks", "priority", "INTEGER NOT NULL DEFAULT 0");
+  addColumn("tasks", "feedback", "TEXT");
+  addColumn("tasks", "started_at", "TEXT");
+  addColumn("tasks", "finished_at", "TEXT");
+  addColumn("tasks", "error_message", "TEXT");
+
+  addColumn("demands", "repo_path", "TEXT");
+
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS chat_messages (
+      id TEXT PRIMARY KEY,
+      agent_id TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+      role TEXT NOT NULL,
+      content TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'pending',
+      directory TEXT,
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_chat_messages_agent ON chat_messages(agent_id, created_at);
+    CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status);
+  `);
+}
 
 const migrations: Migration[] = [
   {
@@ -79,6 +120,11 @@ const migrations: Migration[] = [
       );
     `,
   },
+  {
+    version: 2,
+    name: "scheduler_chat_v2",
+    up: upV2,
+  },
 ];
 
 // Idempotente: aplica apenas migrations ainda não registradas em schema_migrations.
@@ -103,7 +149,8 @@ export function runMigrations(): void {
 
     db.exec("BEGIN");
     try {
-      db.exec(migration.sql);
+      if (migration.sql) db.exec(migration.sql);
+      migration.up?.();
       queryRun(
         "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)",
         migration.version,

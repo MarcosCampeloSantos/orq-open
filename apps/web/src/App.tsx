@@ -1,10 +1,11 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { APP_NAME } from "@orq-open/shared";
 import { AgentsTab } from "./components/AgentsTab";
 import { DemandsTab } from "./components/DemandsTab";
 import { OfficeTab } from "./components/OfficeTab";
 import { ProvidersTab } from "./components/ProvidersTab";
 import { StatusTab } from "./components/StatusTab";
+import { useOrqStore } from "./store/useOrqStore";
 
 export type TabId = "escritorio" | "demandas" | "agentes" | "provedores" | "status";
 
@@ -18,6 +19,16 @@ const TABS: { id: TabId; label: string; icon: string }[] = [
 
 export default function App() {
   const [tab, setTab] = useState<TabId>("escritorio");
+  const hydrate = useOrqStore((s) => s.hydrate);
+  const startEvents = useOrqStore((s) => s.startEvents);
+  const connection = useOrqStore((s) => s.connection);
+
+  // Montagem única: hidrata o snapshot e liga o SSE (idempotente — o store
+  // ignora startEvents repetido, inclusive sob StrictMode).
+  useEffect(() => {
+    void hydrate();
+    startEvents();
+  }, [hydrate, startEvents]);
 
   return (
     <div className="flex h-screen overflow-hidden bg-slate-950 text-slate-100">
@@ -48,7 +59,26 @@ export default function App() {
           })}
         </nav>
         <div className="border-t border-slate-800 px-5 py-3 text-xs text-slate-500">
-          v0.1.0 — Etapa 4
+          <div className="flex items-center gap-2">
+            <span
+              aria-hidden
+              className={`inline-block h-2 w-2 rounded-full ${
+                connection === "connected"
+                  ? "bg-emerald-400"
+                  : connection === "connecting"
+                    ? "animate-pulse bg-amber-400"
+                    : "bg-red-400"
+              }`}
+            />
+            <span>
+              {connection === "connected"
+                ? "tempo real conectado"
+                : connection === "connecting"
+                  ? "conectando…"
+                  : "desconectado (tentando de novo)"}
+            </span>
+          </div>
+          <p className="mt-1">v0.1.0 — Etapa 5</p>
         </div>
       </aside>
 

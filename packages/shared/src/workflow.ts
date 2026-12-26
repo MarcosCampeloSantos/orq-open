@@ -35,6 +35,8 @@ export const demandSchema = z.object({
   description: z.string(),
   status: taskStatusSchema,
   workflowId: z.string().nullable(),
+  // Diretório do repositório alvo (location/directory das sessões do workflow).
+  repoPath: z.string().nullable(),
   createdAt: z.string(),
   updatedAt: z.string(),
 });
@@ -47,7 +49,27 @@ export const taskSchema = z.object({
   agentId: z.string().nullable(),
   status: taskStatusSchema,
   result: z.string().nullable(),
+  // 0 = normal; mensagens manuais (chat) têm prioridade maior no scheduler.
+  priority: z.number().int(),
+  // Feedback de reject aplicado ao step reaberto (rework loop).
+  feedback: z.string().nullable(),
+  startedAt: z.string().nullable(),
+  finishedAt: z.string().nullable(),
+  errorMessage: z.string().nullable(),
   createdAt: z.string(),
   updatedAt: z.string(),
 });
 export type Task = z.infer<typeof taskSchema>;
+
+export const createDemandInputSchema = z.object({
+  title: z.string().min(1),
+  description: z.string().optional().default(""),
+  repoPath: z.string().optional(),
+  workflowId: z.string().optional(),
+});
+export type CreateDemandInput = z.infer<typeof createDemandInputSchema>;
+
+export const rejectTaskInputSchema = z.object({
+  feedback: z.string().min(1),
+});
+export type RejectTaskInput = z.infer<typeof rejectTaskInputSchema>;

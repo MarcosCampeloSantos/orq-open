@@ -1,31 +1,61 @@
 import { useEffect, useState } from "react";
-import type { AgentConfig, AppStateSnapshot, ProviderPublic } from "@orq-open/shared";
-import { getJson, patchJson } from "../api";
-import { useApi } from "../hooks";
+import type { AgentConfig, ProviderPublic } from "@orq-open/shared";
+import { patchJson } from "../api";
+import { AgentChatDrawer } from "../features/chat/AgentChatDrawer";
+import { useOrqStore } from "../store/useOrqStore";
 import { ErrorPanel, Placeholder } from "./OfficeTab";
 
 // Agentes: cards dos 6 agentes padrão + editor com seletores encadeados
-// Provedor -> Modelo -> Reasoning.
+// Provedor -> Modelo -> Reasoning. Badge de estado vivo (SSE) + chat direto.
+
+const STATE_LABELS: Record<string, string> = {
+  idle: "ocioso",
+  queued: "na fila",
+  thinking: "pensando",
+  coding: "codando",
+  waiting_approval: "aprovação",
+  blocked: "bloqueado",
+  error: "erro",
+  handoff: "handoff",
+};
+
+const STATE_STYLES: Record<string, string> = {
+  idle: "bg-slate-700/40 text-slate-300",
+  queued: "bg-slate-500/15 text-slate-300",
+  thinking: "bg-cyan-500/15 text-cyan-300",
+  coding: "bg-violet-500/15 text-violet-300",
+  waiting_approval: "bg-amber-500/15 text-amber-300",
+  blocked: "bg-orange-500/15 text-orange-300",
+  error: "bg-red-500/15 text-red-300",
+  handoff: "bg-indigo-500/15 text-indigo-300",
+};
+
 export function AgentsTab() {
-  const { data, error, loading, refresh } = useApi(() => getJson<AppStateSnapshot>("/api/state"));
+  const snapshot = useOrqStore((s) => s.snapshot);
+  const hydrating = useOrqStore((s) => s.hydrating);
+  const hydrateError = useOrqStore((s) => s.hydrateError);
+  const hydrate = useOrqStore((s) => s.hydrate);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [chatAgentId, setChatAgentId] = useState<string | null>(null);
 
-  if (loading) return <Placeholder text="carregando agentes…" />;
-  if (error) return <ErrorPanel message={error} onRetry={refresh} />;
-  if (!data) return null;
+  if (!snapshot) {
+    if (hydrateError) return <ErrorPanel message={hydrateError} onRetry={hydrate} />;
+    if (hydrating) return <Placeholder text="carregando agentes…" />;
+    return <ErrorPanel message="estado indisponível" onRetry={hydrate} />;
+  }
 
-  const selected = data.agents.find((agent) => agent.id === selectedId) ?? null;
+  const selected = snapshot.agents.find((agent) => agent.id === selectedId) ?? null;
 
   return (
     <section className="space-y-4">
       <header className="flex items-center justify-between">
         <div>
           <h2 className="text-xl font-semibold">Agentes</h2>
-          <p className="text-sm text-slate-400">{data.agents.length} agente(s) no escritório</p>
+          <p className="text-sm text-slate-400">{snapshot.agents.length} agente(s) no escritório</p>
         </div>
         <button
           type="button"
-          onClick={refresh}
+          onClick={hydrate}
           className="rounded-md border border-slate-700 px-3 py-1.5 text-xs text-slate-300 hover:bg-slate-800"
         >
           Atualizar
@@ -33,13 +63,14 @@ export function AgentsTab() {
       </header>
 
       <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
-        {data.agents.map((agent) => (
+        {snapshot.agents.map((agent) => (
           <AgentCard
             key={agent.id}
             agent={agent}
-            providers={data.providers}
+            providers={snapshot.providers}
             active={selectedId === agent.id}
             onSelect={() => setSelectedId(selectedId === agent.id ? null : agent.id)}
+            onChat={() => setChatAgentId(agent.id)}
           />
         ))}
       </div>
@@ -48,14 +79,16 @@ export function AgentsTab() {
         <AgentEditor
           key={selected.id}
           agent={selected}
-          providers={data.providers}
+          providers={snapshot.providers}
           onClose={() => setSelectedId(null)}
           onSaved={() => {
             setSelectedId(null);
-            refresh();
+            void hydrate();
           }}
         />
       )}
+
+      {chatAgentId && <AgentChatDrawer agentId={chatAgentId} onClose={() => setChatAgentId(null)} />}
     </section>
   );
 }
@@ -65,32 +98,48 @@ function AgentCard({
   providers,
   active,
   onSelect,
+  onChat,
 }: {
   agent: AgentConfig;
   providers: ProviderPublic[];
   active: boolean;
   onSelect: () => void;
+  onChat: () => void;
 }) {
   const provider = providers.find((candidate) => candidate.id === agent.providerId);
   return (
-    <button
-      type="button"
+    <div
+      role="button"
+      tabIndex={0}
       onClick={onSelect}
-      className={`rounded-xl border p-4 text-left transition-colors ${
+      onKeyDown={(event) => {
+        if (event.key === "Enter" || event.key === " ") onSelect();
+      }}
+      className={`cursor-pointer rounded-xl border p-4 text-left transition-colors ${
         active
           ? "border-indigo-500/60 bg-indigo-500/10"
           : "border-slate-800 bg-slate-900 hover:border-slate-700"
       }`}
     >
-      <div className="flex items-center justify-between">
+      <div className="flex items-center justify-between gap-2">
         <p className="text-sm font-semibold">{agent.name}</p>
-        <span
-          className={`rounded-full px-2 py-0.5 text-[10px] ${
-            agent.enabled ? "bg-emerald-500/15 text-emerald-300" : "bg-slate-700/40 text-slate-400"
-          }`}
-        >
-          {agent.enabled ? "ativo" : "inativo"}
-        </span>
+        <div className="flex items-center gap-1.5">
+          <span
+            className={`rounded-full px-2 py-0.5 text-[10px] ${
+              STATE_STYLES[agent.state] ?? STATE_STYLES.idle
+            }`}
+            title={agent.stateMessage ?? undefined}
+          >
+            {STATE_LABELS[agent.state] ?? agent.state}
+          </span>
+          <span
+            className={`rounded-full px-2 py-0.5 text-[10px] ${
+              agent.enabled ? "bg-emerald-500/15 text-emerald-300" : "bg-slate-700/40 text-slate-400"
+            }`}
+          >
+            {agent.enabled ? "ativo" : "inativo"}
+          </span>
+        </div>
       </div>
       <p className="text-xs text-slate-400">{agent.roleTitle}</p>
       <div className="mt-3 space-y-1 text-[11px] text-slate-500">
@@ -108,7 +157,19 @@ function AgentCard({
           ) : null}
         </p>
       </div>
-    </button>
+      <div className="mt-3 flex justify-end">
+        <button
+          type="button"
+          onClick={(event) => {
+            event.stopPropagation();
+            onChat();
+          }}
+          className="rounded-md border border-indigo-500/40 bg-indigo-500/10 px-2.5 py-1 text-[11px] font-semibold text-indigo-300 hover:bg-indigo-500/20"
+        >
+          Conversar
+        </button>
+      </div>
+    </div>
   );
 }
 

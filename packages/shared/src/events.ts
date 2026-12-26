@@ -34,6 +34,8 @@ export const sseEventSchema = z.discriminatedUnion("type", [
       taskId: z.string(),
       demandId: z.string().nullable(),
       status: taskStatusSchema,
+      // Mensagem humana legível (ex.: motivo de blocked/abort).
+      message: z.string().nullable(),
     }),
   }),
   z.object({
@@ -44,11 +46,30 @@ export const sseEventSchema = z.discriminatedUnion("type", [
     }),
   }),
   z.object({
+    type: z.literal("chat.tool"),
+    payload: z.object({
+      agentId: z.string(),
+      // Tracking genérico dos frames `session.tool.*` do side-car
+      // (called/success/failed); o nome sai do payload quando disponível.
+      tool: z.string(),
+      phase: z.string(),
+    }),
+  }),
+  z.object({
+    type: z.literal("chat.done"),
+    payload: z.object({
+      agentId: z.string(),
+      ok: z.boolean(),
+      error: z.string().nullable(),
+    }),
+  }),
+  z.object({
     type: z.literal("handoff"),
     payload: z.object({
       fromAgentId: z.string(),
       toAgentId: z.string(),
-      reason: z.string(),
+      taskId: z.string(),
+      summary: z.string(),
     }),
   }),
   z.object({

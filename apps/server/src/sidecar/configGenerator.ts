@@ -1,10 +1,13 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { listAgents } from "../db/agents.js";
 import { listEnabledCustomProviderRows } from "../db/providers.js";
 import type { ProviderModel } from "@orq-open/shared";
 
 // Formato de config validado contra o binário OpenCode v2.6.7 (discovery 12–15):
 // chave "providers" (plural) + "package" + "settings" + "models" (Config.ProviderEncoded).
+// Chave "agents.<id>={description, mode, system}" verificada no probe 5: o
+// system prompt chega como primeiro bloco do system message do modelo.
 type EncodedModel = {
   modelID: string;
   name: string;
@@ -19,9 +22,16 @@ type EncodedProvider = {
   models: Record<string, EncodedModel>;
 };
 
+type EncodedAgent = {
+  description: string;
+  mode: string;
+  system: string;
+};
+
 type SidecarConfigDoc = {
   $schema: string;
   providers: Record<string, EncodedProvider>;
+  agents?: Record<string, EncodedAgent>;
 };
 
 // Protocolo do projeto -> pacote de provider do OpenCode.
@@ -50,8 +60,9 @@ function encodeModel(model: ProviderModel): EncodedModel {
   };
 }
 
-// Gera o documento de config isolada a partir dos providers 'custom' do SQLite.
-// Sem providers custom: config mínima válida ("{}").
+// Gera o documento de config isolada a partir do SQLite: providers 'custom'
+// (chave "providers") + agentes com system prompts (chave "agents").
+// Nada configurado: config mínima válida ("{}").
 export function buildSidecarConfig(): string {
   const rows = listEnabledCustomProviderRows();
   const providers: Record<string, EncodedProvider> = {};
@@ -72,9 +83,23 @@ export function buildSidecarConfig(): string {
     providers[row.id] = { package: pkg, name: row.name, settings, models };
   }
 
-  const doc: SidecarConfigDoc = { $schema: "https://opencode.ai/config.json", providers };
-  // Sem providers: devolve somente o mínimo válido.
-  if (Object.keys(providers).length === 0) return "{}\n";
+  // Todos os agentes do SQLite (inclusive desabilitados: o gate de execução é
+  // do scheduler; a config só define comportamento quando o agente é usado).
+  const agents: Record<string, EncodedAgent> = {};
+  for (const agent of listAgents()) {
+    agents[agent.id] = {
+      description: agent.roleTitle || agent.name,
+      mode: "primary",
+      system: agent.systemPrompt,
+    };
+  }
+
+  const doc: SidecarConfigDoc = {
+    $schema: "https://opencode.ai/config.json",
+    providers,
+    ...(Object.keys(agents).length > 0 ? { agents } : {}),
+  };
+  if (Object.keys(providers).length === 0 && Object.keys(agents).length === 0) return "{}\n";
   return `${JSON.stringify(doc, null, 2)}\n`;
 }
 
