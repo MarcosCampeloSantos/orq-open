@@ -26,6 +26,13 @@ import { SubagentsPanel } from "./SubagentsPanel";
 // - aviso quando o agente não tem provider/modelo (POST devolve 409);
 // - modo Configurar (botão no header): AgentConfigForm — provider/modelo/
 //   reasoning/enabled/memória (PATCH /api/agents/:id).
+// Fase 2:
+// - auto-scroll inteligente: só acompanha o fundo quando o usuário está perto
+//   dele (~72 px); botão flutuante "Ir para o final" reativa o acompanhamento;
+// - "Tentar novamente" em mensagem do usuário falhou/interrompida (reenvia o
+//   conteúdo original, com lock contra clique duplo);
+// - toggle de largura normal/largo no header, persistido em localStorage;
+// - Markdown seguro nas respostas assistant (MarkdownContent).
 
 // Merge histórico × mensagem otimista: a ordem do servidor manda; mensagens
 // locais ainda ausentes do snapshot (POST 201 chegou antes de um loadHistory
@@ -36,6 +43,12 @@ function mergeMessages(server: ChatMessage[], local: ChatMessage[]): ChatMessage
   const extra = local.filter((m) => !serverIds.has(m.id));
   return extra.length > 0 ? [...server, ...extra] : server;
 }
+
+// Largura do drawer persistida (normal/largo) — mesma convenção de chave do
+// OfficeTab ("orq-office-mode").
+const WIDTH_STORAGE_KEY = "orq-chat-width";
+// Auto-scroll: distância (px) do fundo que ainda conta como "perto do final".
+const AT_BOTTOM_PX = 72;
 
 export function AgentChatDrawer({ agentId, onClose }: { agentId: string; onClose: () => void }) {
   const snapshot = useOrqStore((s) => s.snapshot);
@@ -53,7 +66,21 @@ export function AgentChatDrawer({ agentId, onClose }: { agentId: string; onClose
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [wide, setWide] = useState(() => {
+    try {
+      return localStorage.getItem(WIDTH_STORAGE_KEY) === "1";
+    } catch {
+      return false;
+    }
+  });
+  const [retryPending, setRetryPending] = useState(false);
+  const [showJump, setShowJump] = useState(false);
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  // Auto-scroll inteligente: o usuário está perto do fundo? (ref: eventos de
+  // scroll não precisam re-renderizar; showJump é só o botão visível).
+  const atBottomRef = useRef(true);
+  const smoothScrollRef = useRef(false);
+  const smoothTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Agente sem provider/modelo (ou desabilitado): aviso + input bloqueado.
   const provider = agent?.providerId
@@ -99,6 +126,8 @@ export function AgentChatDrawer({ agentId, onClose }: { agentId: string; onClose
     setLoading(true);
     setMessages([]); // troca de agente: não mesclar mensagens do agente anterior
     setSubagents([]); // ... nem subagentes de um turno anterior
+    atBottomRef.current = true; // ... e recomeça ancorado no fundo
+    setShowJump(false);
     void loadHistory();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [agentId]);
@@ -113,11 +142,59 @@ export function AgentChatDrawer({ agentId, onClose }: { agentId: string; onClose
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [doneSeq]);
 
-  // Auto-scroll no fundo quando chegam mensagens/deltas.
+  // Auto-scroll INTELIGENTE (Fase 2): só acompanha o fundo quando o usuário
+  // está perto dele (~72 px). Rolando para cima, novos deltas/mensagens não
+  // puxam a viewport; o botão "Ir para o final" volta a ativá-lo.
   useEffect(() => {
-    const el = scrollRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
+    if (atBottomRef.current) scrollToBottom();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [messages, stream?.text, stream?.reasoning, stream?.running]);
+
+  function handleScroll() {
+    const el = scrollRef.current;
+    if (!el) return;
+    if (smoothScrollRef.current) {
+      // Durante o scroll suave do botão: ignora eventos até chegar ao fundo.
+      if (el.scrollHeight - el.scrollTop - el.clientHeight <= 4) {
+        smoothScrollRef.current = false;
+      }
+      return;
+    }
+    const near = el.scrollHeight - el.scrollTop - el.clientHeight <= AT_BOTTOM_PX;
+    atBottomRef.current = near;
+    setShowJump(!near);
+  }
+
+  function scrollToBottom(smooth = false) {
+    const el = scrollRef.current;
+    if (!el) return;
+    atBottomRef.current = true;
+    setShowJump(false);
+    if (smooth) {
+      smoothScrollRef.current = true;
+      el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+      // Fallback: se o scroll suave for interrompido, libera o lock.
+      if (smoothTimerRef.current !== null) clearTimeout(smoothTimerRef.current);
+      smoothTimerRef.current = setTimeout(() => {
+        smoothScrollRef.current = false;
+      }, 600);
+    } else {
+      el.scrollTop = el.scrollHeight;
+    }
+  }
+
+  // Toggle de largura normal/largo (persistido); mantém o fundo ancorado se o
+  // usuário estava nele (a mudança de largura refluxa o conteúdo).
+  function toggleWidth() {
+    const next = !wide;
+    setWide(next);
+    try {
+      localStorage.setItem(WIDTH_STORAGE_KEY, next ? "1" : "0");
+    } catch {
+      // storage indisponível: o toggle vale só para a sessão atual
+    }
+    if (atBottomRef.current) requestAnimationFrame(() => scrollToBottom());
+  }
 
   // Subagentes ao vivo: o agent.state chega quando a contagem/mensagem da
   // espera 'subagent' muda (gatilho do servidor — o tracker parentID roda no
@@ -147,27 +224,50 @@ export function AgentChatDrawer({ agentId, onClose }: { agentId: string; onClose
     }
   }
 
+  // Envio compartilhado (send + retry): o 201 já traz a mensagem persistida e
+  // anexa IMEDIATAMENTE (dedup por id contra loadHistory) — o usuário vê a
+  // própria mensagem sem esperar o chat.done.
+  async function submit(content: string) {
+    const result = await postJson<{ message: ChatMessage }>(`/api/agents/${agentId}/chat`, {
+      content,
+    });
+    setMessages((current) =>
+      current.some((m) => m.id === result.message.id) ? current : [...current, result.message],
+    );
+    resetChatStream(agentId);
+  }
+
   async function send() {
     const content = input.trim();
-    if (!content || sending) return; // lock: um envio por vez
+    if (!content || sending || retryPending) return; // lock: um envio por vez
     setSending(true);
     setError(null);
     try {
-      // O 201 já traz a mensagem persistida: anexa IMEDIATAMENTE (dedup por id
-      // contra loadHistory) — o usuário vê a própria mensagem sem esperar o
-      // chat.done. setInput("") só em sucesso: em falha o texto fica p/ retry.
-      const result = await postJson<{ message: ChatMessage }>(`/api/agents/${agentId}/chat`, {
-        content,
-      });
-      setMessages((current) =>
-        current.some((m) => m.id === result.message.id) ? current : [...current, result.message],
-      );
-      resetChatStream(agentId);
-      setInput("");
+      await submit(content);
+      setInput(""); // só em sucesso: em falha o texto fica p/ retry manual
+      scrollToBottom(true);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       setSending(false);
+    }
+  }
+
+  // "Tentar novamente" (Fase 2): repete o conteúdo de uma mensagem do usuário
+  // que falhou/foi interrompida. Lock contra clique duplo; a mensagem antiga
+  // permanece no histórico (marcada como falhou) — sem duplicata silenciosa.
+  async function retry(message: ChatMessage) {
+    if (retryPending || sending || notRunnable) return;
+    if (!message.content.trim()) return;
+    setRetryPending(true);
+    setError(null);
+    try {
+      await submit(message.content);
+      scrollToBottom(true);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setRetryPending(false);
     }
   }
 
@@ -193,7 +293,11 @@ export function AgentChatDrawer({ agentId, onClose }: { agentId: string; onClose
         className="flex-1 bg-black/50"
         onClick={onClose}
       />
-      <aside className="flex h-full w-full max-w-md flex-col border-l border-slate-700 bg-slate-900 shadow-2xl">
+      <aside
+        className={`flex h-full w-full flex-col border-l border-slate-700 bg-slate-900 shadow-2xl transition-[max-width] duration-200 ${
+          wide ? "max-w-2xl" : "max-w-md"
+        }`}
+      >
         {/* Header */}
         <div className="flex items-center justify-between gap-2 border-b border-slate-800 px-4 py-3">
           <div className="min-w-0">
@@ -211,6 +315,15 @@ export function AgentChatDrawer({ agentId, onClose }: { agentId: string; onClose
             </p>
           </div>
           <div className="flex shrink-0 items-center gap-2">
+            <button
+              type="button"
+              onClick={toggleWidth}
+              title={wide ? "voltar à largura normal" : "ampliar a largura do chat"}
+              aria-label={wide ? "voltar à largura normal" : "ampliar a largura do chat"}
+              className="rounded-md border border-slate-700 px-2 py-1 text-xs text-slate-300 hover:bg-slate-800"
+            >
+              {wide ? "normal" : "largo"}
+            </button>
             {agent && (
               <button
                 type="button"
@@ -254,27 +367,48 @@ export function AgentChatDrawer({ agentId, onClose }: { agentId: string; onClose
               </div>
             )}
 
-            {/* Histórico + streaming */}
-            <div ref={scrollRef} className="flex-1 space-y-3 overflow-y-auto px-4 py-3">
-              {loading && <p className="text-xs text-slate-500">carregando histórico…</p>}
-              {!loading && messages.length === 0 && !running && (
-                <p className="text-xs text-slate-500">
-                  Sem mensagens. Diga algo para {agent?.name ?? "o agente"} — a conversa fica
-                  persistida.
-                </p>
-              )}
+            {/* Histórico + streaming (área relativa: ancoragem do botão de
+                "Ir para o final") */}
+            <div className="relative flex-1">
+              <div
+                ref={scrollRef}
+                onScroll={handleScroll}
+                className="h-full space-y-3 overflow-y-auto px-4 py-3"
+              >
+                {loading && <p className="text-xs text-slate-500">carregando histórico…</p>}
+                {!loading && messages.length === 0 && !running && (
+                  <p className="text-xs text-slate-500">
+                    Sem mensagens. Diga algo para {agent?.name ?? "o agente"} — a conversa fica
+                    persistida.
+                  </p>
+                )}
 
-              {messages.map((message) => (
-                <ChatMessageBubble key={message.id} message={message} />
-              ))}
+                {messages.map((message) => (
+                  <ChatMessageBubble
+                    key={message.id}
+                    message={message}
+                    onRetry={retry}
+                    retryBusy={retryPending || sending || notRunnable}
+                  />
+                ))}
 
-              {/* Bolha de streaming (resposta em andamento + atividades ao vivo) */}
-              {running && (
-                <ChatStreamingBubble
-                  text={stream?.text ?? ""}
-                  reasoning={stream?.reasoning ?? ""}
-                  activities={stream?.activities ?? []}
-                />
+                {/* Bolha de streaming (resposta em andamento + atividades ao vivo) */}
+                {running && (
+                  <ChatStreamingBubble
+                    text={stream?.text ?? ""}
+                    reasoning={stream?.reasoning ?? ""}
+                    activities={stream?.activities ?? []}
+                  />
+                )}
+              </div>
+              {showJump && (
+                <button
+                  type="button"
+                  onClick={() => scrollToBottom(true)}
+                  className="absolute bottom-3 left-1/2 z-10 -translate-x-1/2 rounded-full border border-slate-600 bg-slate-800/95 px-3 py-1.5 text-[11px] text-slate-200 shadow-lg hover:bg-slate-700"
+                >
+                  ↓ Ir para o final
+                </button>
               )}
             </div>
 

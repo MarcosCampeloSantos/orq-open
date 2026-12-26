@@ -98,6 +98,14 @@ export const chatMessageSchema = z.object({
   activities: z.array(chatActivitySchema).optional(),
   durationMs: z.number().nullable().optional(),
   queueWaitMs: z.number().nullable().optional(),
+  // Origem (Fase 2, opcionais): presentes quando a mensagem nasceu no contexto
+  // de uma tarefa/demanda (etapa/handoff) — a UI exibe badge discreto só quando
+  // existem; chat direto não traz (fica limpo). Contrato retrocompatível, sem
+  // migration: o banco não grava origem e turnos de tarefa não passam por
+  // chat_messages — campos ficam disponíveis para emissores futuros.
+  taskId: z.string().optional(),
+  demandId: z.string().optional(),
+  stepKey: z.string().optional(),
 });
 export type ChatMessage = z.infer<typeof chatMessageSchema>;
 

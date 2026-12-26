@@ -1,12 +1,18 @@
 import type { ChatActivityItem, ChatMessage } from "@orq-open/shared";
 import { ChatActivityPanel } from "./ChatActivityPanel";
+import { CopyTextButton, MarkdownContent } from "./MarkdownContent";
 
 // Bolhas do chat direto:
 // - ChatMessageBubble: mensagem persistida (histórico) — "Pensamento" em
 //   <details> fechado por padrão + atividades detalhadas do turno
 //   (activities_json) + rodapé de tokens reais e tempos (duração/fila);
+//   Fase 2: resposta assistant em Markdown seguro (MarkdownContent), botão
+//   discreto de copiar a resposta inteira no rodapé, badge de origem quando a
+//   mensagem nasceu em tarefa/demanda (taskId/demandId/stepKey opcionais) e
+//   "Tentar novamente" só em mensagem do usuário falhou/interrompida;
 // - ChatStreamingBubble: resposta em andamento — "Pensamento" abre quando o
-//   reasoning chega (chat.reasoning), texto (chat.delta) e atividades ao vivo
+//   reasoning chega (chat.reasoning), texto (chat.delta, texto leve — Markdown
+//   completo só na mensagem persistida do chat.done) e atividades ao vivo
 //   (chat.activity, ChatActivityPanel).
 // Tokens/tempos: só o que o motor reportou — sem dado, o rodapé é omitido
 // (nunca estimativa). Textos de UI não citam o motor de execução.
@@ -76,8 +82,31 @@ function ReasoningBlock({ text, open }: { text: string; open?: boolean }) {
   );
 }
 
-export function ChatMessageBubble({ message }: { message: ChatMessage }) {
+// Badge de origem (Fase 2): mensagens nascidas no contexto de uma tarefa/
+// demanda trazem taskId/demandId/stepKey no contrato (opcionais — chat direto
+// não traz e fica limpo). Ex.: "etapa: back-end" ou "tarefa".
+function originLabel(message: ChatMessage): string | null {
+  if (message.stepKey) return `etapa: ${message.stepKey}`;
+  if (message.taskId || message.demandId) return "tarefa";
+  return null;
+}
+
+export function ChatMessageBubble({
+  message,
+  onRetry,
+  retryBusy = false,
+}: {
+  message: ChatMessage;
+  onRetry?: (message: ChatMessage) => void;
+  retryBusy?: boolean;
+}) {
   const isUser = message.role === "user";
+  const origin = isUser ? null : originLabel(message);
+  // "Tentar novamente" só em mensagem do usuário com desfecho ruim (falhou/
+  // interrompida) — nunca em handoff/etapa de tarefa. Reenvia o conteúdo
+  // original; a mensagem antiga permanece no histórico marcada como falhou.
+  const canRetry =
+    isUser && (message.status === "failed" || message.status === "interrupted");
   const footer = isUser
     ? null
     : tokenFooter({
@@ -100,15 +129,43 @@ export function ChatMessageBubble({ message }: { message: ChatMessage }) {
           isUser ? "bg-indigo-500/20 text-indigo-100" : "bg-slate-800 text-slate-200"
         }`}
       >
+        {origin && (
+          <span className="mb-1.5 inline-block rounded bg-sky-400/10 px-1.5 py-0.5 text-[10px] font-medium text-sky-300/90">
+            {origin}
+          </span>
+        )}
         {!isUser && <ReasoningBlock text={message.reasoning ?? ""} />}
-        <p className="whitespace-pre-wrap break-words">{message.content}</p>
+        {isUser ? (
+          // Usuário: texto cru (preserva exatamente o que foi digitado).
+          <p className="whitespace-pre-wrap break-words">{message.content}</p>
+        ) : (
+          <MarkdownContent text={message.content} />
+        )}
         {!isUser && <ChatActivityPanel activities={message.activities ?? []} />}
         {footer && <p className="mt-1 text-[10px] text-slate-500">{footer}</p>}
-        <p className="mt-1 text-[10px] text-slate-500">
-          {MESSAGE_STATUS_LABELS[message.status] ?? message.status} ·{" "}
-          {new Date(message.createdAt).toLocaleTimeString()}
-          {timings.length > 0 ? ` · ${timings.join(" · ")}` : ""}
-        </p>
+        <div className="mt-1 flex items-center justify-between gap-2 text-[10px] text-slate-500">
+          <span>
+            {MESSAGE_STATUS_LABELS[message.status] ?? message.status} ·{" "}
+            {new Date(message.createdAt).toLocaleTimeString()}
+            {timings.length > 0 ? ` · ${timings.join(" · ")}` : ""}
+          </span>
+          {!isUser && (
+            <CopyTextButton
+              getText={() => message.content}
+              className="shrink-0 rounded px-1 py-0.5 text-slate-500 hover:bg-slate-700/50 hover:text-slate-300"
+            />
+          )}
+        </div>
+        {canRetry && onRetry && (
+          <button
+            type="button"
+            onClick={() => onRetry(message)}
+            disabled={retryBusy}
+            className="mt-1.5 rounded-md border border-amber-400/25 bg-amber-400/10 px-2 py-1 text-[11px] font-semibold text-amber-300/90 hover:bg-amber-400/15 disabled:opacity-50"
+          >
+            Tentar novamente
+          </button>
+        )}
       </div>
     </div>
   );
@@ -128,7 +185,9 @@ export function ChatStreamingBubble({
       <div className="max-w-[85%] rounded-xl bg-slate-800 px-3 py-2 text-xs text-slate-200">
         <ReasoningBlock text={reasoning} open />
         {text ? (
-          <p className="whitespace-pre-wrap break-words">{text}</p>
+          // Streaming: texto leve (sem parse); Markdown completo na mensagem
+          // persistida quando o chat.done chega.
+          <MarkdownContent text={text} streaming />
         ) : (
           !reasoning &&
           activities.length === 0 && <p className="animate-pulse text-slate-500">pensando…</p>
