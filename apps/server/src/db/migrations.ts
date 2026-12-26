@@ -105,6 +105,21 @@ function upV5(): void {
   `);
 }
 
+// v6: reasoning + tokens reais no chat. O motor (v2.6.7) reporta por mensagem
+// assistant: partes content[{type:"reasoning",text}] e tokens
+// {input, output, reasoning, cache:{read, write}} (frame session.step.ended e
+// GET /api/session/{id}/message). Colunas separadas — tokens_cache_read nunca
+// se mistura com tokens_input. Idempotente: ADD COLUMN só quando a coluna não
+// existe (PRAGMA table_info).
+function upV6(): void {
+  addColumn("chat_messages", "reasoning", "TEXT");
+  addColumn("chat_messages", "tokens_input", "INTEGER");
+  addColumn("chat_messages", "tokens_output", "INTEGER");
+  addColumn("chat_messages", "tokens_reasoning", "INTEGER");
+  addColumn("chat_messages", "tokens_cache_read", "INTEGER");
+  addColumn("chat_messages", "tokens_total", "INTEGER");
+}
+
 const migrations: Migration[] = [
   {
     version: 1,
@@ -201,6 +216,11 @@ const migrations: Migration[] = [
     version: 5,
     name: "model_access_v5",
     up: upV5,
+  },
+  {
+    version: 6,
+    name: "chat_reasoning_tokens_v6",
+    up: upV6,
   },
 ];
 

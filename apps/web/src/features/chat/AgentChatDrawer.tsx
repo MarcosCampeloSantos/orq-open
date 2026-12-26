@@ -5,24 +5,29 @@ import { useOrqStore } from "../../store/useOrqStore";
 import { AgentConfigForm } from "../../components/AgentConfigForm";
 import { AGENT_STATE_LABELS, AGENT_STATE_TONES } from "../../components/agentState";
 import { Alert, Badge } from "../../components/ui";
+import { ChatMessageBubble, ChatStreamingBubble, formatTokenCount } from "./ChatMessageBubble";
 
 // Drawer de chat direto 2D por agente — ponto de comunicação E configuração do
 // escritório (a aba Agentes foi removida; tudo vive aqui):
-// - histórico persistido (GET /api/agents/:id/chat);
-// - streaming ao vivo (chat.delta) + resumo de tool calls (chat.tool);
+// - histórico persistido (GET /api/agents/:id/chat) + envio imediato (201
+//   devolve a mensagem gravada: aparece na hora, dedup por id contra o histórico);
+// - streaming ao vivo (chat.delta + chat.reasoning) + resumo de tool calls
+//   (chat.tool) — bolhas em ChatMessageBubble.tsx;
 // - badge de estado vivo do agente (agent.state via SSE);
 // - botão Abortar (POST /api/agents/:id/abort);
 // - aviso quando o agente não tem provider/modelo (POST devolve 409);
 // - modo Configurar (botão no header): AgentConfigForm — provider/modelo/
 //   reasoning/enabled/memória (PATCH /api/agents/:id).
 
-const MESSAGE_STATUS_LABELS: Record<string, string> = {
-  pending: "enviada",
-  answered: "respondida",
-  failed: "falhou",
-  interrupted: "interrompida",
-  done: "ok",
-};
+// Merge histórico × mensagem otimista: a ordem do servidor manda; mensagens
+// locais ainda ausentes do snapshot (POST 201 chegou antes de um loadHistory
+// defasado) ficam no fim — dedup por id, nunca duplica.
+function mergeMessages(server: ChatMessage[], local: ChatMessage[]): ChatMessage[] {
+  if (local.length === 0) return server;
+  const serverIds = new Set(server.map((m) => m.id));
+  const extra = local.filter((m) => !serverIds.has(m.id));
+  return extra.length > 0 ? [...server, ...extra] : server;
+}
 
 export function AgentChatDrawer({ agentId, onClose }: { agentId: string; onClose: () => void }) {
   const snapshot = useOrqStore((s) => s.snapshot);
@@ -66,7 +71,9 @@ export function AgentChatDrawer({ agentId, onClose }: { agentId: string; onClose
   async function loadHistory() {
     try {
       const result = await getJson<{ messages: ChatMessage[] }>(`/api/agents/${agentId}/chat`);
-      setMessages(result.messages);
+      // Merge (não replace): um loadHistory defasado não apaga a mensagem
+      // otimista recém-anexada pelo send().
+      setMessages((current) => mergeMessages(result.messages, current));
       setError(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -77,6 +84,7 @@ export function AgentChatDrawer({ agentId, onClose }: { agentId: string; onClose
 
   useEffect(() => {
     setLoading(true);
+    setMessages([]); // troca de agente: não mesclar mensagens do agente anterior
     void loadHistory();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [agentId]);
@@ -95,15 +103,23 @@ export function AgentChatDrawer({ agentId, onClose }: { agentId: string; onClose
   useEffect(() => {
     const el = scrollRef.current;
     if (el) el.scrollTop = el.scrollHeight;
-  }, [messages, stream?.text, stream?.running]);
+  }, [messages, stream?.text, stream?.reasoning, stream?.running]);
 
   async function send() {
     const content = input.trim();
-    if (!content || sending) return;
+    if (!content || sending) return; // lock: um envio por vez
     setSending(true);
     setError(null);
     try {
-      await postJson(`/api/agents/${agentId}/chat`, { content });
+      // O 201 já traz a mensagem persistida: anexa IMEDIATAMENTE (dedup por id
+      // contra loadHistory) — o usuário vê a própria mensagem sem esperar o
+      // chat.done. setInput("") só em sucesso: em falha o texto fica p/ retry.
+      const result = await postJson<{ message: ChatMessage }>(`/api/agents/${agentId}/chat`, {
+        content,
+      });
+      setMessages((current) =>
+        current.some((m) => m.id === result.message.id) ? current : [...current, result.message],
+      );
       resetChatStream(agentId);
       setInput("");
     } catch (err) {
@@ -124,6 +140,8 @@ export function AgentChatDrawer({ agentId, onClose }: { agentId: string; onClose
 
   const state = agent?.state ?? "idle";
   const running = stream?.running ?? false;
+  // Total acumulado do chat (soma dos tokens_total das mensagens assistant).
+  const totalTokens = messages.reduce((sum, m) => sum + (m.tokensTotal ?? 0), 0);
 
   return (
     <div className="fixed inset-0 z-40 flex justify-end">
@@ -146,6 +164,7 @@ export function AgentChatDrawer({ agentId, onClose }: { agentId: string; onClose
             <p className="truncate text-[11px] text-slate-500">
               {agent?.roleTitle ?? ""}
               {agent?.stateMessage ? ` — ${agent.stateMessage}` : ""}
+              {totalTokens > 0 ? ` · ${formatTokenCount(totalTokens)} tokens` : ""}
             </p>
           </div>
           <div className="flex shrink-0 items-center gap-2">
@@ -200,49 +219,16 @@ export function AgentChatDrawer({ agentId, onClose }: { agentId: string; onClose
               )}
 
               {messages.map((message) => (
-                <div
-                  key={message.id}
-                  className={`flex ${message.role === "user" ? "justify-end" : "justify-start"}`}
-                >
-                  <div
-                    className={`max-w-[85%] rounded-xl px-3 py-2 text-xs ${
-                      message.role === "user"
-                        ? "bg-indigo-500/20 text-indigo-100"
-                        : "bg-slate-800 text-slate-200"
-                    }`}
-                  >
-                    <p className="whitespace-pre-wrap break-words">{message.content}</p>
-                    <p className="mt-1 text-[10px] text-slate-500">
-                      {MESSAGE_STATUS_LABELS[message.status] ?? message.status} ·{" "}
-                      {new Date(message.createdAt).toLocaleTimeString()}
-                    </p>
-                  </div>
-                </div>
+                <ChatMessageBubble key={message.id} message={message} />
               ))}
 
               {/* Bolha de streaming (resposta em andamento) */}
               {running && (
-                <div className="flex justify-start">
-                  <div className="max-w-[85%] rounded-xl bg-slate-800 px-3 py-2 text-xs text-slate-200">
-                    <p className="whitespace-pre-wrap break-words">{stream?.text ?? ""}</p>
-                    {!stream?.text && (
-                      <p className="animate-pulse text-slate-500">pensando…</p>
-                    )}
-                    {(stream?.tools.length ?? 0) > 0 && (
-                      <div className="mt-2 flex flex-wrap gap-1 border-t border-slate-700 pt-2">
-                        {stream!.tools.map((call, index) => (
-                          <Badge
-                            key={`${call.tool}-${index}`}
-                            tone={call.phase === "failed" ? "danger" : call.phase === "success" ? "success" : "neutral"}
-                            className="px-1.5"
-                          >
-                            {call.tool} · {call.phase}
-                          </Badge>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                </div>
+                <ChatStreamingBubble
+                  text={stream?.text ?? ""}
+                  reasoning={stream?.reasoning ?? ""}
+                  tools={stream?.tools ?? []}
+                />
               )}
             </div>
 

@@ -3,7 +3,8 @@ import type { ChatMessage } from "@orq-open/shared";
 import { queryAll, queryGet, queryRun } from "./index.js";
 import { toChatMessage, type ChatMessageRow } from "./mappers.js";
 
-const CHAT_COLUMNS = `id, agent_id, role, content, status, directory, created_at`;
+const CHAT_COLUMNS = `id, agent_id, role, content, status, directory, created_at,
+  reasoning, tokens_input, tokens_output, tokens_reasoning, tokens_cache_read, tokens_total`;
 
 export function listChatMessages(agentId: string): ChatMessage[] {
   const rows = queryAll<ChatMessageRow>(
@@ -49,23 +50,44 @@ export function createUserChatMessage(
   return created;
 }
 
+// Detalhes opcionais da mensagem assistant (v6): reasoning em streaming e
+// tokens reais reportados pelo motor. NULL = motor não reportou (nunca inventar
+// estimativa: sem dado, coluna fica NULL e a UI omite o rodapé).
+export type AssistantMessageDetails = {
+  reasoning?: string | null;
+  tokensInput?: number | null;
+  tokensOutput?: number | null;
+  tokensReasoning?: number | null;
+  tokensCacheRead?: number | null;
+  tokensTotal?: number | null;
+};
+
 export function createAssistantChatMessage(
   agentId: string,
   content: string,
   status: "done" | "failed" = "done",
   directory?: string | null,
+  details: AssistantMessageDetails = {},
 ): ChatMessage {
   const id = `chat_${randomUUID()}`;
   const now = new Date().toISOString();
   queryRun(
-    `INSERT INTO chat_messages (id, agent_id, role, content, status, directory, created_at)
-     VALUES (?, ?, 'assistant', ?, ?, ?, ?)`,
+    `INSERT INTO chat_messages
+       (id, agent_id, role, content, status, directory, created_at,
+        reasoning, tokens_input, tokens_output, tokens_reasoning, tokens_cache_read, tokens_total)
+     VALUES (?, ?, 'assistant', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     id,
     agentId,
     content,
     status,
     directory ?? null,
     now,
+    details.reasoning ?? null,
+    details.tokensInput ?? null,
+    details.tokensOutput ?? null,
+    details.tokensReasoning ?? null,
+    details.tokensCacheRead ?? null,
+    details.tokensTotal ?? null,
   );
   const created = getChatMessage(id);
   if (!created) throw new Error(`Falha ao criar mensagem assistant para '${agentId}'`);

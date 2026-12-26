@@ -135,7 +135,10 @@ export type SidecarEventFrame = {
 };
 
 // Mensagem de sessão (GET /api/session/{id}/message): user traz payload.text;
-// assistant traz content[] com partes {type:"text",text}; type "idle" é o
+// assistant traz content[] com partes {type:"text",text} e — quando o modelo
+// raciocina — {type:"reasoning",text}; o turno ainda traz tokens reais
+// {input, output, reasoning, cache:{read, write}} (confirmado no storage do
+// motor v2.6.7; reasoning NÃO é subconjunto de output). type "idle" é o
 // desfecho do turno (outcome "succeeded"|"failed"; em falha, error com
 // {type, message} — ex.: provider.no-route). A API devolve MAIS RECENTE
 // PRIMEIRO: consumidores não devem depender da ordem.
@@ -148,6 +151,12 @@ export type SidecarSessionMessage = {
   time?: { created?: number };
   payload?: { text?: string } & Record<string, unknown>;
   content?: { type?: string; text?: string }[];
+  tokens?: {
+    input?: number;
+    output?: number;
+    reasoning?: number;
+    cache?: { read?: number; write?: number };
+  };
 };
 
 export type OpencodeAdapterOptions = {

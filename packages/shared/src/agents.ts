@@ -40,6 +40,8 @@ export const agentConfigSchema = z.object({
 export type AgentConfig = z.infer<typeof agentConfigSchema>;
 
 // Mensagem de chat direto (2D) por agente — persistida em chat_messages.
+// reasoning/tokens_* são opcionais: só mensagens assistant de turnos com o
+// motor reportando usam (partes content[{type:"reasoning"}] + tokens do turno).
 export const chatMessageSchema = z.object({
   id: z.string(),
   agentId: z.string(),
@@ -49,6 +51,12 @@ export const chatMessageSchema = z.object({
   status: z.string(),
   directory: z.string().nullable(),
   createdAt: z.string(),
+  reasoning: z.string().nullable().optional(),
+  tokensInput: z.number().nullable().optional(),
+  tokensOutput: z.number().nullable().optional(),
+  tokensReasoning: z.number().nullable().optional(),
+  tokensCacheRead: z.number().nullable().optional(),
+  tokensTotal: z.number().nullable().optional(),
 });
 export type ChatMessage = z.infer<typeof chatMessageSchema>;
 

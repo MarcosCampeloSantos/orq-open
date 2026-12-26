@@ -19,6 +19,7 @@ export type ChatToolCall = { tool: string; phase: string };
 
 export type ChatStream = {
   text: string; // buffer de streaming (chat.delta)
+  reasoning: string; // buffer de reasoning ao vivo (chat.reasoning)
   running: boolean;
   tools: ChatToolCall[]; // resumo de tool calls do turno atual
 };
@@ -54,7 +55,7 @@ type OrqStore = {
   pruneHandoffs: (maxAgeMs: number) => void;
 };
 
-const EMPTY_STREAM: ChatStream = { text: "", running: false, tools: [] };
+const EMPTY_STREAM: ChatStream = { text: "", reasoning: "", running: false, tools: [] };
 
 // EventSource singleton: startEvents é idempotente (StrictMode-safe).
 let eventSource: EventSource | null = null;
@@ -146,6 +147,22 @@ export const useOrqStore = create<OrqStore>()((set, get) => ({
           chatStreams: {
             ...streams,
             [agentId]: { ...current, text: current.text + delta, running: true },
+          },
+        });
+        return;
+      }
+
+      // Reasoning ao vivo: buffer fica no store (indexado por agente) para
+      // sobreviver a fechar/reabrir o drawer no meio do turno. O chat.done
+      // (via recarga do histórico + clearChatStream) limpa o buffer.
+      case "chat.reasoning": {
+        const { agentId, delta } = event.payload;
+        const streams = get().chatStreams;
+        const current = streams[agentId] ?? EMPTY_STREAM;
+        set({
+          chatStreams: {
+            ...streams,
+            [agentId]: { ...current, reasoning: current.reasoning + delta, running: true },
           },
         });
         return;

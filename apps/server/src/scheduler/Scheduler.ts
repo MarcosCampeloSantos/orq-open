@@ -20,7 +20,13 @@ import type { OpencodeAdapter } from "../opencode/OpencodeAdapter.js";
 import type { SidecarManager } from "../sidecar/SidecarManager.js";
 import type { EventBus } from "../services/EventBus.js";
 import type { SidecarEventBridge } from "../services/SidecarEventBridge.js";
-import { hasTurnOutcome, resolveTurnOutcome } from "./turnOutcome.js";
+import {
+  extractTurnDetails,
+  hasTurnOutcome,
+  resolveTurnOutcome,
+  type TurnDetails,
+  type TurnOutcome,
+} from "./turnOutcome.js";
 
 // Fila persistente do orquestrador:
 // - tarefas 'queued' (workflow) + mensagens de chat 'pending' (manuais) vivem no
@@ -268,7 +274,16 @@ export class Scheduler {
         finalState = "error";
       } else if (outcome.text && outcome.text.trim().length > 0) {
         if (run.messageId) setChatMessageStatus(run.messageId, "answered");
-        createAssistantChatMessage(agentId, outcome.text, "done", run.directory);
+        // Grava reasoning + tokens reais ANTES do chat.done (publicado no
+        // finally): o recarregamento do histórico do UI nunca lê linha incompleta.
+        createAssistantChatMessage(agentId, outcome.text, "done", run.directory, {
+          reasoning: outcome.reasoning,
+          tokensInput: outcome.tokens?.input ?? null,
+          tokensOutput: outcome.tokens?.output ?? null,
+          tokensReasoning: outcome.tokens?.reasoning ?? null,
+          tokensCacheRead: outcome.tokens?.cacheRead ?? null,
+          tokensTotal: outcome.tokens?.total ?? null,
+        });
       } else {
         if (run.messageId) setChatMessageStatus(run.messageId, "failed");
         createAssistantChatMessage(agentId, "o agente não devolveu texto", "failed", run.directory);
@@ -428,15 +443,17 @@ export class Scheduler {
   // nesse caso sai quando o desfecho (idle) do turno atual já existe. A
   // interpretação das mensagens é lógica pura em turnOutcome.ts (ordena por
   // `time.created`, idle 'failed' só do turno atual — nunca erro fantasma de
-  // turno antigo — e texto só de assistant após o último user).
-  private async awaitTurn(run: ActiveRun): Promise<{ text: string | null; error: string | null }> {
+  // turno antigo — e texto só de assistant após o último user). Além do texto,
+  // extrai reasoning + tokens reais do turno (extractTurnDetails).
+  private async awaitTurn(run: ActiveRun): Promise<TurnOutcome & TurnDetails> {
     const adapter = this.deps.sidecar.getAdapter();
-    if (!adapter) return { text: null, error: "side-car indisponível durante o turno" };
+    if (!adapter)
+      return { text: null, error: "side-car indisponível durante o turno", reasoning: null, tokens: null };
 
     const deadline = Date.now() + ACTIVE_GUARD_MS;
     let started = false;
     while (!started && Date.now() < deadline) {
-      if (run.aborted) return { text: null, error: null };
+      if (run.aborted) return { text: null, error: null, reasoning: null, tokens: null };
       try {
         started = await adapter.isSessionActive(run.sessionId, run.directory);
         if (!started && (await this.turnHasOutcome(run, adapter))) break;
@@ -445,24 +462,34 @@ export class Scheduler {
       }
       if (!started) await sleep(ACTIVE_POLL_MS);
     }
-    if (run.aborted) return { text: null, error: null };
+    if (run.aborted) return { text: null, error: null, reasoning: null, tokens: null };
 
     try {
       await adapter.waitSession(run.sessionId, run.directory, WAIT_TIMEOUT_MS);
     } catch (error) {
-      if (run.aborted) return { text: null, error: null };
+      if (run.aborted) return { text: null, error: null, reasoning: null, tokens: null };
       const name = (error as { name?: string })?.name;
       if (name === "TimeoutError" || name === "AbortError") {
-        return { text: null, error: `timeout aguardando conclusão do turno (${WAIT_TIMEOUT_MS / 60_000} min)` };
+        return {
+          text: null,
+          error: `timeout aguardando conclusão do turno (${WAIT_TIMEOUT_MS / 60_000} min)`,
+          reasoning: null,
+          tokens: null,
+        };
       }
-      return { text: null, error: `falha ao aguardar turno no side-car: ${String(error)}` };
+      return {
+        text: null,
+        error: `falha ao aguardar turno no side-car: ${String(error)}`,
+        reasoning: null,
+        tokens: null,
+      };
     }
 
     try {
       const messages = await adapter.listSessionMessages(run.sessionId, run.directory);
-      return resolveTurnOutcome(messages, run.promptSentAt);
+      return { ...resolveTurnOutcome(messages, run.promptSentAt), ...extractTurnDetails(messages) };
     } catch (error) {
-      return { text: null, error: `falha ao ler mensagens da sessão: ${String(error)}` };
+      return { text: null, error: `falha ao ler mensagens da sessão: ${String(error)}`, reasoning: null, tokens: null };
     }
   }
 
@@ -490,6 +517,16 @@ export class Scheduler {
       const delta = typeof data.delta === "string" ? data.delta : "";
       if (delta) {
         this.deps.bus.publish({ type: "chat.delta", payload: { agentId: run.agentId, delta } });
+      }
+      return;
+    }
+    // Reasoning em streaming: frames session.reasoning.delta do motor (v2.6.7:
+    // data.{sessionID, assistantMessageID, ordinal, delta}) viram chat.reasoning
+    // — mesmo ciclo de vida do chat.delta (fan-out, sem persistência).
+    if (frame.type === "session.reasoning.delta" && run.kind === "chat") {
+      const delta = typeof data.delta === "string" ? data.delta : "";
+      if (delta) {
+        this.deps.bus.publish({ type: "chat.reasoning", payload: { agentId: run.agentId, delta } });
       }
       return;
     }

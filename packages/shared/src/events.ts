@@ -45,6 +45,15 @@ export const sseEventSchema = z.discriminatedUnion("type", [
       delta: z.string(),
     }),
   }),
+  // Raciocínio em streaming (mesma vida do chat.delta: não persistido; o texto
+  // final fica na mensagem assistant gravada em chat_messages).
+  z.object({
+    type: z.literal("chat.reasoning"),
+    payload: z.object({
+      agentId: z.string(),
+      delta: z.string(),
+    }),
+  }),
   z.object({
     type: z.literal("chat.tool"),
     payload: z.object({

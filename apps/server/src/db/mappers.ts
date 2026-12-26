@@ -81,6 +81,13 @@ export type ChatMessageRow = {
   status: string;
   directory: string | null;
   created_at: string;
+  // v6: reasoning + tokens reais (NULL em mensagens antigas/usuário).
+  reasoning: string | null;
+  tokens_input: number | null;
+  tokens_output: number | null;
+  tokens_reasoning: number | null;
+  tokens_cache_read: number | null;
+  tokens_total: number | null;
 };
 
 function parseJson<T>(value: string): T {
@@ -162,5 +169,11 @@ export function toChatMessage(row: ChatMessageRow): ChatMessage {
     status: row.status,
     directory: row.directory ?? null,
     createdAt: row.created_at,
+    reasoning: row.reasoning ?? null,
+    tokensInput: row.tokens_input ?? null,
+    tokensOutput: row.tokens_output ?? null,
+    tokensReasoning: row.tokens_reasoning ?? null,
+    tokensCacheRead: row.tokens_cache_read ?? null,
+    tokensTotal: row.tokens_total ?? null,
   };
 }
