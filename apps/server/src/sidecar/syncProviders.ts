@@ -30,7 +30,7 @@ export async function syncProvidersFromSidecar(adapter: OpencodeAdapter): Promis
 
   for (const provider of providers) {
     const existed = Boolean(getProviderMeta(provider.id));
-    ensureProviderMeta(provider.id);
+    ensureProviderMeta(provider.id, { baseUrl: provider.settings?.baseURL ?? null });
     if (existed) result.updated += 1;
     else result.inserted += 1;
   }

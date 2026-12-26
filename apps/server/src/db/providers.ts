@@ -18,15 +18,19 @@ export function getProviderMeta(id: string): ProviderRow | undefined {
 
 // Concorrência efetiva de um provider: linha de metadados ou default por
 // heurística local/cloud (1 local / 3 nuvem). Não exige linha no SQLite.
-export function getEffectiveMaxConcurrency(providerId: string): number {
+// baseUrl (quando conhecida) tem precedência sobre a heurística por id.
+export function getEffectiveMaxConcurrency(providerId: string, baseUrl?: string | null): number {
   const row = getProviderMeta(providerId);
   if (row) return Number(row.max_concurrency);
-  return defaultMaxConcurrency(inferProviderKind(providerId));
+  return defaultMaxConcurrency(inferProviderKind(providerId, baseUrl));
 }
 
 export type EnsureProviderMetaOptions = {
   maxConcurrency?: number;
   enabled?: boolean;
+  // baseUrl conhecida do provider: usada só no default de criação da linha
+  // (hostname tem precedência sobre a heurística por id).
+  baseUrl?: string | null;
 };
 
 // Upsert preguiçoso: cria a linha de metadados com default por tipo quando
@@ -54,7 +58,7 @@ export function ensureProviderMeta(id: string, options: EnsureProviderMetaOption
   queryRun(
     `INSERT INTO providers (id, max_concurrency, enabled) VALUES (?, ?, ?)`,
     id,
-    options.maxConcurrency ?? defaultMaxConcurrency(inferProviderKind(id)),
+    options.maxConcurrency ?? defaultMaxConcurrency(inferProviderKind(id, options.baseUrl)),
     options.enabled === undefined ? 1 : options.enabled ? 1 : 0,
   );
   return getProviderMeta(id)!;

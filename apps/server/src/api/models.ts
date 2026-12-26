@@ -131,7 +131,7 @@ export async function createCustomProvider(
     ),
   };
   upsertProviderEntry(home, id, entry);
-  ensureProviderMeta(id);
+  ensureProviderMeta(id, { baseUrl: input.baseUrl });
 
   return { ok: true, value: { id, models: probe.discoveredModels } };
 }
@@ -172,6 +172,7 @@ export async function updateProviderConfig(
     ensureProviderMeta(providerId, {
       maxConcurrency: input.maxConcurrency,
       enabled: input.enabled,
+      baseUrl: input.baseUrl ?? entry?.settings?.baseURL ?? null,
     });
   }
 

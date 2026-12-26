@@ -282,9 +282,10 @@ async function buildCards(engine: EngineView): Promise<ModelProviderCard[]> {
   for (const provider of engine.providers) {
     seen.add(provider.id);
     const isCustom = customIds.has(provider.id);
-    const kind = inferProviderKind(provider.id);
     const fileEntry = fileProviders[provider.id];
     const integrationId = provider.integrationID ?? provider.id;
+    const baseUrl = provider.settings?.baseURL ?? fileEntry?.settings?.baseURL ?? null;
+    const kind = inferProviderKind(provider.id, baseUrl);
     const hasCredential = engine.credentials.some(
       (credential) => credential.active && credential.integrationID === integrationId,
     );
@@ -293,7 +294,6 @@ async function buildCards(engine: EngineView): Promise<ModelProviderCard[]> {
     // credencial conectada (o card oferece "Autenticar": conta ou chave de
     // API); custom sempre visível.
 
-    const baseUrl = provider.settings?.baseURL ?? fileEntry?.settings?.baseURL ?? null;
     const meta = getProviderMeta(provider.id);
     const engineModels = engine.models
       .filter((model) => model.providerID === provider.id)
@@ -342,7 +342,7 @@ async function buildCards(engine: EngineView): Promise<ModelProviderCard[]> {
   // (hot-reload leva ~1,5s): entra pelo arquivo para a UI não piscar vazio.
   for (const [id, entry] of Object.entries(fileProviders)) {
     if (seen.has(id)) continue;
-    const kind = inferProviderKind(id);
+    const kind = inferProviderKind(id, entry.settings?.baseURL ?? null);
     const meta = getProviderMeta(id);
     cards.push({
       id,
