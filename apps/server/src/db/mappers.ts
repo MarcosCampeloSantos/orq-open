@@ -1,6 +1,8 @@
+import { chatActivitySchema } from "@orq-open/shared";
 import type {
   AgentConfig,
   AgentState,
+  ChatActivityItem,
   ChatMessage,
   Demand,
   Task,
@@ -89,7 +91,30 @@ export type ChatMessageRow = {
   tokens_reasoning: number | null;
   tokens_cache_read: number | null;
   tokens_total: number | null;
+  // v7: atividades detalhadas do turno (JSON) + tempos em ms.
+  activities_json: string | null;
+  duration_ms: number | null;
+  queue_wait_ms: number | null;
 };
+
+// v7: activities_json é JSON array de ChatActivityItem (já truncado + redigido
+// na origem). Item inválido é descartado; JSON corrompido -> undefined (o
+// histórico nunca falha por causa de uma linha antiga/malformada).
+function parseActivities(value: string | null): ChatActivityItem[] | undefined {
+  if (!value) return undefined;
+  try {
+    const parsed: unknown = JSON.parse(value);
+    if (!Array.isArray(parsed)) return undefined;
+    const items: ChatActivityItem[] = [];
+    for (const entry of parsed) {
+      const result = chatActivitySchema.safeParse(entry);
+      if (result.success) items.push(result.data);
+    }
+    return items;
+  } catch {
+    return undefined;
+  }
+}
 
 function parseJson<T>(value: string): T {
   return JSON.parse(value) as T;
@@ -182,5 +207,8 @@ export function toChatMessage(row: ChatMessageRow): ChatMessage {
     tokensReasoning: row.tokens_reasoning ?? null,
     tokensCacheRead: row.tokens_cache_read ?? null,
     tokensTotal: row.tokens_total ?? null,
+    activities: parseActivities(row.activities_json),
+    durationMs: row.duration_ms ?? null,
+    queueWaitMs: row.queue_wait_ms ?? null,
   };
 }

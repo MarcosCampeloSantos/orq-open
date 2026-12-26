@@ -1,10 +1,11 @@
 import { randomUUID } from "node:crypto";
-import type { ChatMessage } from "@orq-open/shared";
+import type { ChatActivityItem, ChatMessage } from "@orq-open/shared";
 import { queryAll, queryGet, queryRun } from "./index.js";
 import { toChatMessage, type ChatMessageRow } from "./mappers.js";
 
 const CHAT_COLUMNS = `id, agent_id, role, content, status, directory, created_at,
-  reasoning, tokens_input, tokens_output, tokens_reasoning, tokens_cache_read, tokens_total`;
+  reasoning, tokens_input, tokens_output, tokens_reasoning, tokens_cache_read, tokens_total,
+  activities_json, duration_ms, queue_wait_ms`;
 
 export function listChatMessages(agentId: string): ChatMessage[] {
   const rows = queryAll<ChatMessageRow>(
@@ -50,9 +51,11 @@ export function createUserChatMessage(
   return created;
 }
 
-// Detalhes opcionais da mensagem assistant (v6): reasoning em streaming e
-// tokens reais reportados pelo motor. NULL = motor não reportou (nunca inventar
-// estimativa: sem dado, coluna fica NULL e a UI omite o rodapé).
+// Detalhes opcionais da mensagem assistant. v6: reasoning em streaming e
+// tokens reais reportados pelo motor. v7 (Fase 1): atividades detalhadas do
+// turno + tempos em ms (fila = espera para o turno começar; duração = turno).
+// NULL = motor não reportou / turno sem atividades (nunca inventar estimativa:
+// sem dado, coluna fica NULL e a UI omite o rodapé).
 export type AssistantMessageDetails = {
   reasoning?: string | null;
   tokensInput?: number | null;
@@ -60,6 +63,9 @@ export type AssistantMessageDetails = {
   tokensReasoning?: number | null;
   tokensCacheRead?: number | null;
   tokensTotal?: number | null;
+  activities?: ChatActivityItem[] | null;
+  durationMs?: number | null;
+  queueWaitMs?: number | null;
 };
 
 export function createAssistantChatMessage(
@@ -74,8 +80,9 @@ export function createAssistantChatMessage(
   queryRun(
     `INSERT INTO chat_messages
        (id, agent_id, role, content, status, directory, created_at,
-        reasoning, tokens_input, tokens_output, tokens_reasoning, tokens_cache_read, tokens_total)
-     VALUES (?, ?, 'assistant', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        reasoning, tokens_input, tokens_output, tokens_reasoning, tokens_cache_read, tokens_total,
+        activities_json, duration_ms, queue_wait_ms)
+     VALUES (?, ?, 'assistant', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     id,
     agentId,
     content,
@@ -88,6 +95,12 @@ export function createAssistantChatMessage(
     details.tokensReasoning ?? null,
     details.tokensCacheRead ?? null,
     details.tokensTotal ?? null,
+    // Lista vazia -> NULL (turno sem atividades registradas).
+    details.activities && details.activities.length > 0
+      ? JSON.stringify(details.activities)
+      : null,
+    details.durationMs ?? null,
+    details.queueWaitMs ?? null,
   );
   const created = getChatMessage(id);
   if (!created) throw new Error(`Falha ao criar mensagem assistant para '${agentId}'`);

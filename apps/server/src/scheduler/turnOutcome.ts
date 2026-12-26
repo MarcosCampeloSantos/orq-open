@@ -52,7 +52,9 @@ function byTime(a: SidecarSessionMessage, b: SidecarSessionMessage): number {
 // Assistants do turno atual: depois da última mensagem `user` (o prompt deste
 // turno), em ordem cronológica. Sem assistant nova -> lista vazia (o chamador
 // trata como resposta vazia — nunca reler assistant de turno anterior).
-function turnAssistants(ordered: SidecarSessionMessage[]): SidecarSessionMessage[] {
+// Exportada também para chatActivity.ts (atividades do turno = partes tool
+// dessas mesmas assistants).
+export function turnAssistants(ordered: SidecarSessionMessage[]): SidecarSessionMessage[] {
   let lastUserIdx = -1;
   for (let i = 0; i < ordered.length; i++) if (ordered[i]?.type === "user") lastUserIdx = i;
   const afterUser = lastUserIdx >= 0 ? ordered.slice(lastUserIdx + 1) : ordered;

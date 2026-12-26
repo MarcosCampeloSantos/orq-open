@@ -1,5 +1,10 @@
 import { z } from "zod";
-import { agentConfigSchema, agentStateSchema, waitingReasonSchema } from "./agents.js";
+import {
+  agentConfigSchema,
+  agentStateSchema,
+  chatActivitySchema,
+  waitingReasonSchema,
+} from "./agents.js";
 import { providerPublicSchema } from "./providers.js";
 import { demandSchema, taskSchema, taskStatusSchema, workflowSchema } from "./workflow.js";
 
@@ -60,14 +65,14 @@ export const sseEventSchema = z.discriminatedUnion("type", [
       delta: z.string(),
     }),
   }),
+  // Atividade detalhada de tool call do turno (Fase 1): o store faz upsert
+  // por activity.id (input.started abre, called enriquece, success/failed
+  // fecham com resultado). summary/output já truncados + redigidos no servidor.
   z.object({
-    type: z.literal("chat.tool"),
+    type: z.literal("chat.activity"),
     payload: z.object({
       agentId: z.string(),
-      // Tracking genérico dos frames `session.tool.*` do motor
-      // (called/success/failed); o nome sai do payload quando disponível.
-      tool: z.string(),
-      phase: z.string(),
+      activity: chatActivitySchema,
     }),
   }),
   z.object({

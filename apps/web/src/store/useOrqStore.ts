@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import type { AppStateSnapshot, SseEvent } from "@orq-open/shared";
+import type { AppStateSnapshot, ChatActivityItem, SseEvent } from "@orq-open/shared";
 import { getJson } from "../api";
 
 // Store único do frontend:
@@ -15,13 +15,13 @@ export type ConnectionState = "connecting" | "connected" | "disconnected";
 // Ciclo de vida do motor de execução (espelha o enum do evento SSE "engine.status").
 export type EngineLifeState = "offline" | "starting" | "ready" | "error";
 
-export type ChatToolCall = { tool: string; phase: string };
-
 export type ChatStream = {
   text: string; // buffer de streaming (chat.delta)
   reasoning: string; // buffer de reasoning ao vivo (chat.reasoning)
   running: boolean;
-  tools: ChatToolCall[]; // resumo de tool calls do turno atual
+  // Atividades detalhadas do turno atual (chat.activity, upsert por id).
+  // A versão persistida do turno vem no histórico (chat_messages.activities_json).
+  activities: ChatActivityItem[];
 };
 
 export type HandoffItem = {
@@ -55,7 +55,7 @@ type OrqStore = {
   pruneHandoffs: (maxAgeMs: number) => void;
 };
 
-const EMPTY_STREAM: ChatStream = { text: "", reasoning: "", running: false, tools: [] };
+const EMPTY_STREAM: ChatStream = { text: "", reasoning: "", running: false, activities: [] };
 
 // EventSource singleton: startEvents é idempotente (StrictMode-safe).
 let eventSource: EventSource | null = null;
@@ -175,14 +175,23 @@ export const useOrqStore = create<OrqStore>()((set, get) => ({
         return;
       }
 
-      case "chat.tool": {
-        const { agentId, tool, phase } = event.payload;
+      // Atividade ao vivo: upsert por id (ciclo input.started -> called ->
+      // success/failed). Nova atividade entra no fim; existente é substituída
+      // no lugar (ordem cronológica preservada). running=true: atividade só
+      // acontece em turno ativo (o scheduler emite por run).
+      case "chat.activity": {
+        const { agentId, activity } = event.payload;
         const streams = get().chatStreams;
         const current = streams[agentId] ?? EMPTY_STREAM;
+        const index = current.activities.findIndex((item) => item.id === activity.id);
+        const activities =
+          index >= 0
+            ? current.activities.map((item, i) => (i === index ? activity : item))
+            : [...current.activities, activity];
         set({
           chatStreams: {
             ...streams,
-            [agentId]: { ...current, tools: [...current.tools, { tool, phase }].slice(-30) },
+            [agentId]: { ...current, activities, running: true },
           },
         });
         return;

@@ -11,9 +11,14 @@ export class EventBus {
   private readonly clients = new Set<SseClient>();
   private readonly listeners = new Set<InternalListener>();
 
-  // chat.delta/chat.reasoning são streams de alta frequência (token a token):
-  // fan-out sim, persistência não (as respostas finais vão para chat_messages).
-  private static readonly NON_PERSISTED = new Set<string>(["chat.delta", "chat.reasoning"]);
+  // Streams de alta frequência / dados voláteis: fan-out sim, persistência não
+  // (as respostas finais e as atividades do turno vão para chat_messages —
+  // gravar cada frame aqui só inflaria a tabela de eventos sem auditoria nova).
+  private static readonly NON_PERSISTED = new Set<string>([
+    "chat.delta",
+    "chat.reasoning",
+    "chat.activity",
+  ]);
 
   publish(event: SseEvent): void {
     if (!EventBus.NON_PERSISTED.has(event.type)) {

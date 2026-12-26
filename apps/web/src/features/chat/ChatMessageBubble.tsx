@@ -1,14 +1,15 @@
-import type { ChatMessage } from "@orq-open/shared";
-import type { ChatToolCall } from "../../store/useOrqStore";
-import { Badge } from "../../components/ui";
+import type { ChatActivityItem, ChatMessage } from "@orq-open/shared";
+import { ChatActivityPanel } from "./ChatActivityPanel";
 
 // Bolhas do chat direto:
 // - ChatMessageBubble: mensagem persistida (histórico) — "Pensamento" em
-//   <details> fechado por padrão + rodapé de tokens reais;
+//   <details> fechado por padrão + atividades detalhadas do turno
+//   (activities_json) + rodapé de tokens reais e tempos (duração/fila);
 // - ChatStreamingBubble: resposta em andamento — "Pensamento" abre quando o
-//   reasoning chega (chat.reasoning), texto (chat.delta) e resumo de tools.
-// Tokens: só o que o motor reportou — sem dado, o rodapé é omitido (nunca
-// estimativa). Textos de UI não citam o motor de execução.
+//   reasoning chega (chat.reasoning), texto (chat.delta) e atividades ao vivo
+//   (chat.activity, ChatActivityPanel).
+// Tokens/tempos: só o que o motor reportou — sem dado, o rodapé é omitido
+// (nunca estimativa). Textos de UI não citam o motor de execução.
 
 const MESSAGE_STATUS_LABELS: Record<string, string> = {
   pending: "enviada",
@@ -28,6 +29,15 @@ export type TokenInfo = {
 // 1234 -> "1.2k"; below 1000 -> raw value.
 export function formatTokenCount(value: number): string {
   return value >= 1000 ? `${(value / 1000).toFixed(1)}k` : String(value);
+}
+
+// Duração de turno: 850 -> "850 ms"; 12.340 -> "12.3 s"; >= 60 s -> "1m 5s".
+export function formatDuration(ms: number): string {
+  if (ms < 1000) return `${Math.round(ms)} ms`;
+  const seconds = ms / 1000;
+  if (seconds < 60) return `${seconds.toFixed(1)} s`;
+  const minutes = Math.floor(seconds / 60);
+  return `${minutes}m ${Math.round(seconds % 60)}s`;
 }
 
 // Rodapé do bolha: "128 in · 340 out · 210 raciocínio · 4.2k cache".
@@ -76,6 +86,13 @@ export function ChatMessageBubble({ message }: { message: ChatMessage }) {
         reasoning: message.tokensReasoning,
         cacheRead: message.tokensCacheRead,
       });
+  // Tempos do turno (v7): duração e espera pela fila — ausentes em mensagens
+  // antigas, o rodapé omite (nunca inventar).
+  const timings: string[] = [];
+  if (message.durationMs != null) timings.push(formatDuration(message.durationMs));
+  if (message.queueWaitMs != null && message.queueWaitMs > 0) {
+    timings.push(`fila ${formatDuration(message.queueWaitMs)}`);
+  }
   return (
     <div className={`flex ${isUser ? "justify-end" : "justify-start"}`}>
       <div
@@ -85,10 +102,12 @@ export function ChatMessageBubble({ message }: { message: ChatMessage }) {
       >
         {!isUser && <ReasoningBlock text={message.reasoning ?? ""} />}
         <p className="whitespace-pre-wrap break-words">{message.content}</p>
+        {!isUser && <ChatActivityPanel activities={message.activities ?? []} />}
         {footer && <p className="mt-1 text-[10px] text-slate-500">{footer}</p>}
         <p className="mt-1 text-[10px] text-slate-500">
           {MESSAGE_STATUS_LABELS[message.status] ?? message.status} ·{" "}
           {new Date(message.createdAt).toLocaleTimeString()}
+          {timings.length > 0 ? ` · ${timings.join(" · ")}` : ""}
         </p>
       </div>
     </div>
@@ -98,11 +117,11 @@ export function ChatMessageBubble({ message }: { message: ChatMessage }) {
 export function ChatStreamingBubble({
   text,
   reasoning,
-  tools,
+  activities,
 }: {
   text: string;
   reasoning: string;
-  tools: ChatToolCall[];
+  activities: ChatActivityItem[];
 }) {
   return (
     <div className="flex justify-start">
@@ -111,23 +130,10 @@ export function ChatStreamingBubble({
         {text ? (
           <p className="whitespace-pre-wrap break-words">{text}</p>
         ) : (
-          !reasoning && <p className="animate-pulse text-slate-500">pensando…</p>
+          !reasoning &&
+          activities.length === 0 && <p className="animate-pulse text-slate-500">pensando…</p>
         )}
-        {tools.length > 0 && (
-          <div className="mt-2 flex flex-wrap gap-1 border-t border-slate-700 pt-2">
-            {tools.map((call, index) => (
-              <Badge
-                key={`${call.tool}-${index}`}
-                tone={
-                  call.phase === "failed" ? "danger" : call.phase === "success" ? "success" : "neutral"
-                }
-                className="px-1.5"
-              >
-                {call.tool} · {call.phase}
-              </Badge>
-            ))}
-          </div>
-        )}
+        <ChatActivityPanel activities={activities} live />
       </div>
     </div>
   );

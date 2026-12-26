@@ -13,14 +13,16 @@ import { SubagentsPanel } from "./SubagentsPanel";
 // escritório (a aba Agentes foi removida; tudo vive aqui):
 // - histórico persistido (GET /api/agents/:id/chat) + envio imediato (201
 //   devolve a mensagem gravada: aparece na hora, dedup por id contra o histórico);
-// - streaming ao vivo (chat.delta + chat.reasoning) + resumo de tool calls
-//   (chat.tool) — bolhas em ChatMessageBubble.tsx;
+// - streaming ao vivo (chat.delta + chat.reasoning + chat.activity) — bolhas
+//   em ChatMessageBubble.tsx; atividades detalhadas do turno no painel
+//   recolhível (ChatActivityPanel, ao vivo e no histórico persistido);
 // - badge de estado vivo do agente (agent.state via SSE);
 // - banner de espera ao vivo (AgentStatusBanner: fila/dependência/aprovação/
 //   subagentes — faixa destacada no header) + card de subagentes do turno
 //   (SubagentsPanel acima do input; lista de GET /api/agents/:id/chat,
 //   recarregada quando o agent.state indica mudança na espera 'subagent');
-// - botão Abortar (POST /api/agents/:id/abort);
+// - botão Parar (POST /api/agents/:id/abort): interrompe o turno em andamento
+//   e cancela mensagens ainda na fila;
 // - aviso quando o agente não tem provider/modelo (POST devolve 409);
 // - modo Configurar (botão no header): AgentConfigForm — provider/modelo/
 //   reasoning/enabled/memória (PATCH /api/agents/:id).
@@ -266,12 +268,12 @@ export function AgentChatDrawer({ agentId, onClose }: { agentId: string; onClose
                 <ChatMessageBubble key={message.id} message={message} />
               ))}
 
-              {/* Bolha de streaming (resposta em andamento) */}
+              {/* Bolha de streaming (resposta em andamento + atividades ao vivo) */}
               {running && (
                 <ChatStreamingBubble
                   text={stream?.text ?? ""}
                   reasoning={stream?.reasoning ?? ""}
-                  tools={stream?.tools ?? []}
+                  activities={stream?.activities ?? []}
                 />
               )}
             </div>
@@ -308,7 +310,7 @@ export function AgentChatDrawer({ agentId, onClose }: { agentId: string; onClose
                     onClick={abort}
                     className="rounded-md border border-rose-400/25 bg-rose-400/10 px-3 py-2 text-xs font-semibold text-rose-300/90 hover:bg-rose-400/15"
                   >
-                    Abortar
+                    Parar
                   </button>
                 ) : (
                   <button

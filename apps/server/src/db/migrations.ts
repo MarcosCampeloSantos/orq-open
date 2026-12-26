@@ -120,6 +120,17 @@ function upV6(): void {
   addColumn("chat_messages", "tokens_total", "INTEGER");
 }
 
+// v7: evolução do chat (Fase 1) — atividades detalhadas do turno + tempos.
+// activities_json = JSON array de ChatActivityItem (já truncado + redigido na
+// origem; NULL = turno sem atividades registradas). duration_ms/queue_wait_ms
+// em milissegundos (NULL = motor/sessão não reportou). Idempotente: ADD
+// COLUMN só quando a coluna não existe (PRAGMA table_info).
+function upV7(): void {
+  addColumn("chat_messages", "activities_json", "TEXT");
+  addColumn("chat_messages", "duration_ms", "INTEGER");
+  addColumn("chat_messages", "queue_wait_ms", "INTEGER");
+}
+
 const migrations: Migration[] = [
   {
     version: 1,
@@ -221,6 +232,11 @@ const migrations: Migration[] = [
     version: 6,
     name: "chat_reasoning_tokens_v6",
     up: upV6,
+  },
+  {
+    version: 7,
+    name: "chat_activity_v7",
+    up: upV7,
   },
 ];
 

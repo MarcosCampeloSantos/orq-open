@@ -1,6 +1,7 @@
 import type {
   AgentConfig,
   AgentState,
+  ChatActivityItem,
   ChatMessage,
   SubagentInfo,
   Task,
@@ -10,6 +11,7 @@ import type {
 import { getAgentById, getAgentRuntime, listAgents, setAgentRuntime } from "../db/agents.js";
 import {
   createAssistantChatMessage,
+  getChatMessage,
   listPendingChatMessages,
   setChatMessageStatus,
 } from "../db/chat.js";
@@ -31,6 +33,7 @@ import type { SidecarManager } from "../sidecar/SidecarManager.js";
 import type { EventBus } from "../services/EventBus.js";
 import type { SidecarEventBridge } from "../services/SidecarEventBridge.js";
 import { SubagentTracker } from "./subagentTracker.js";
+import { applyToolFrame, extractTurnActivities } from "./chatActivity.js";
 import {
   extractTurnDetails,
   hasTurnOutcome,
@@ -76,6 +79,16 @@ type ActiveRun = {
   // Mensagem-base do turno (exibida quando não há espera ativa): ao limpar
   // waitingReason 'subagent' o estado volta para esta mensagem.
   baseMessage: string;
+  // Fase 1 (chat): espera pela fila em ms (criação da mensagem -> início do
+  // turno), persistida na mensagem assistant junto com durationMs
+  // (promptSentAt -> fim do turno).
+  queueWaitMs?: number;
+  // Atividades de tool call vistas AO VIVO (frames `.tool.`, upsert por id):
+  // fallback de persistência quando a leitura das mensagens da sessão falhar.
+  activities?: Map<string, ChatActivityItem>;
+  // Liberação idempotente do semáforo: o abort libera IMEDIATAMENTE e o
+  // finally de finishChatRun vira no-op (nunca decrementa duas vezes).
+  released?: boolean;
 };
 
 type SchedulerDeps = {
@@ -268,6 +281,15 @@ export class Scheduler {
       await adapter.sendPrompt(sessionId, msg.content, directory);
     }
 
+    // Abort pode ter chegado entre o sendPrompt e o registro: mensagem já
+    // cancelada na fila ("interrupted") -> interrompe a sessão e desiste (o
+    // tick não registra turno para mensagem fora de 'pending').
+    const fresh = getChatMessage(msg.id);
+    if (!fresh || fresh.status !== "pending") {
+      await adapter.abortSession(sessionId, directory).catch(() => undefined);
+      return;
+    }
+
     const run: ActiveRun = {
       key: msg.id,
       kind: "chat",
@@ -278,8 +300,17 @@ export class Scheduler {
       promptSentAt,
       aborted: false,
       baseMessage: "chat em andamento",
+      queueWaitMs: queueWaitOf(msg),
+      activities: new Map(),
     };
     this.registerRun(run);
+    // Abort na janela entre a checagem acima e o registro: marca o run (o
+    // finishChatRun resolve como "interrompido" e libera o semáforo).
+    const afterRegister = getChatMessage(msg.id);
+    if (!afterRegister || afterRegister.status !== "pending") {
+      run.aborted = true;
+      await adapter.abortSession(sessionId, directory).catch(() => undefined);
+    }
     // Turno ativo: limpa qualquer espera anterior (fila/dependência/aprovação/
     // subagentes) e publica a mensagem-base.
     this.setAgentState(agent.id, "thinking", run.baseMessage, null);
@@ -294,20 +325,35 @@ export class Scheduler {
 
     try {
       const outcome = await this.awaitTurn(run);
+      // Tempos do turno (Fase 1), persistidos na mensagem assistant: duração =
+      // prompt -> fim; fila = criação da mensagem -> início do turno.
+      const durationMs = Math.max(0, Date.now() - run.promptSentAt);
+      const queueWaitMs = run.queueWaitMs ?? null;
+      // Atividades: mensagens da sessão (fonte autoritativa); se a leitura
+      // falhou, o que os frames ao vivo mostraram durante o turno.
+      const activities =
+        outcome.activities.length > 0
+          ? outcome.activities
+          : [...(run.activities?.values() ?? [])];
       if (run.aborted) {
         if (run.messageId) setChatMessageStatus(run.messageId, "interrupted");
         ok = false;
         error = "interrompido pelo usuário";
       } else if (outcome.error) {
         if (run.messageId) setChatMessageStatus(run.messageId, "failed");
-        createAssistantChatMessage(agentId, outcome.error, "failed", run.directory);
+        createAssistantChatMessage(agentId, outcome.error, "failed", run.directory, {
+          activities,
+          durationMs,
+          queueWaitMs,
+        });
         ok = false;
         error = outcome.error;
         finalState = "error";
       } else if (outcome.text && outcome.text.trim().length > 0) {
         if (run.messageId) setChatMessageStatus(run.messageId, "answered");
-        // Grava reasoning + tokens reais ANTES do chat.done (publicado no
-        // finally): o recarregamento do histórico do UI nunca lê linha incompleta.
+        // Grava reasoning + tokens reais + atividades + tempos ANTES do
+        // chat.done (publicado no finally): o recarregamento do histórico do
+        // UI nunca lê linha incompleta.
         createAssistantChatMessage(agentId, outcome.text, "done", run.directory, {
           reasoning: outcome.reasoning,
           tokensInput: outcome.tokens?.input ?? null,
@@ -315,10 +361,17 @@ export class Scheduler {
           tokensReasoning: outcome.tokens?.reasoning ?? null,
           tokensCacheRead: outcome.tokens?.cacheRead ?? null,
           tokensTotal: outcome.tokens?.total ?? null,
+          activities,
+          durationMs,
+          queueWaitMs,
         });
       } else {
         if (run.messageId) setChatMessageStatus(run.messageId, "failed");
-        createAssistantChatMessage(agentId, "o agente não devolveu texto", "failed", run.directory);
+        createAssistantChatMessage(agentId, "o agente não devolveu texto", "failed", run.directory, {
+          activities,
+          durationMs,
+          queueWaitMs,
+        });
         ok = false;
         error = "resposta vazia do agente";
         finalState = "error";
@@ -338,7 +391,11 @@ export class Scheduler {
       this.releaseRun(run);
       // Fim de turno: descarta subagentes rastreados e limpa espera/mensagem.
       this.subagents.clear(run.sessionId);
-      this.setAgentState(agentId, finalState, null, null);
+      // Só limpa o estado do agente se NENHUM turno novo começou para ele: o
+      // abort libera o semáforo na hora e o próximo tick pode ter iniciado um
+      // run novo (sem esta guarda, o estado "idle" sobrescreveria o "thinking").
+      const stillRunning = [...this.runsByKey.values()].some((r) => r.agentId === agentId);
+      if (!stillRunning) this.setAgentState(agentId, finalState, null, null);
       this.deps.bus.publish({ type: "chat.done", payload: { agentId, ok, error } });
     }
   }
@@ -494,16 +551,25 @@ export class Scheduler {
   // interpretação das mensagens é lógica pura em turnOutcome.ts (ordena por
   // `time.created`, idle 'failed' só do turno atual — nunca erro fantasma de
   // turno antigo — e texto só de assistant após o último user). Além do texto,
-  // extrai reasoning + tokens reais do turno (extractTurnDetails).
-  private async awaitTurn(run: ActiveRun): Promise<TurnOutcome & TurnDetails> {
+  // extrai reasoning + tokens reais do turno (extractTurnDetails) e as
+  // atividades detalhadas (extractTurnActivities, Fase 1).
+  private async awaitTurn(
+    run: ActiveRun,
+  ): Promise<TurnOutcome & TurnDetails & { activities: ChatActivityItem[] }> {
     const adapter = this.deps.sidecar.getAdapter();
     if (!adapter)
-      return { text: null, error: "side-car indisponível durante o turno", reasoning: null, tokens: null };
+      return {
+        text: null,
+        error: "side-car indisponível durante o turno",
+        reasoning: null,
+        tokens: null,
+        activities: [],
+      };
 
     const deadline = Date.now() + ACTIVE_GUARD_MS;
     let started = false;
     while (!started && Date.now() < deadline) {
-      if (run.aborted) return { text: null, error: null, reasoning: null, tokens: null };
+      if (run.aborted) return { text: null, error: null, reasoning: null, tokens: null, activities: [] };
       try {
         started = await adapter.isSessionActive(run.sessionId, run.directory);
         if (!started && (await this.turnHasOutcome(run, adapter))) break;
@@ -512,12 +578,12 @@ export class Scheduler {
       }
       if (!started) await sleep(ACTIVE_POLL_MS);
     }
-    if (run.aborted) return { text: null, error: null, reasoning: null, tokens: null };
+    if (run.aborted) return { text: null, error: null, reasoning: null, tokens: null, activities: [] };
 
     try {
       await adapter.waitSession(run.sessionId, run.directory, WAIT_TIMEOUT_MS);
     } catch (error) {
-      if (run.aborted) return { text: null, error: null, reasoning: null, tokens: null };
+      if (run.aborted) return { text: null, error: null, reasoning: null, tokens: null, activities: [] };
       const name = (error as { name?: string })?.name;
       if (name === "TimeoutError" || name === "AbortError") {
         return {
@@ -525,6 +591,7 @@ export class Scheduler {
           error: `timeout aguardando conclusão do turno (${WAIT_TIMEOUT_MS / 60_000} min)`,
           reasoning: null,
           tokens: null,
+          activities: [],
         };
       }
       return {
@@ -532,14 +599,25 @@ export class Scheduler {
         error: `falha ao aguardar turno no side-car: ${String(error)}`,
         reasoning: null,
         tokens: null,
+        activities: [],
       };
     }
 
     try {
       const messages = await adapter.listSessionMessages(run.sessionId, run.directory);
-      return { ...resolveTurnOutcome(messages, run.promptSentAt), ...extractTurnDetails(messages) };
+      return {
+        ...resolveTurnOutcome(messages, run.promptSentAt),
+        ...extractTurnDetails(messages),
+        activities: extractTurnActivities(messages),
+      };
     } catch (error) {
-      return { text: null, error: `falha ao ler mensagens da sessão: ${String(error)}`, reasoning: null, tokens: null };
+      return {
+        text: null,
+        error: `falha ao ler mensagens da sessão: ${String(error)}`,
+        reasoning: null,
+        tokens: null,
+        activities: [],
+      };
     }
   }
 
@@ -586,18 +664,12 @@ export class Scheduler {
       }
       return;
     }
-    // Resumo de tool calls do chat: tracking genérico de frames `.tool.`
-    // (session.tool.called/success/failed no OpenAPI v2.6.7).
+    // Atividades detalhadas de tool calls do chat (Fase 1): frames `.tool.`
+    // do motor viram chat.activity (o store faz upsert por id). O mapa do run
+    // guarda o item corrente (ciclo: input.started -> called -> success/failed)
+    // e serve de fallback para a persistência do turno.
     if (frame.type.includes(".tool.") && run.kind === "chat") {
-      const tool =
-        (typeof data.tool === "string" && data.tool) ||
-        (typeof data.name === "string" && data.name) ||
-        (typeof (data.part as { tool?: unknown } | undefined)?.tool === "string"
-          ? ((data.part as { tool: string }).tool)
-          : "") ||
-        "?";
-      const phase = frame.type.split(".tool.")[1] || "update";
-      this.deps.bus.publish({ type: "chat.tool", payload: { agentId: run.agentId, tool, phase } });
+      this.trackChatActivity(run, frame);
       return;
     }
     // Badges de estado do agente (sinal secundário; a conclusão vem do awaitTurn).
@@ -608,6 +680,24 @@ export class Scheduler {
     } else if (frame.type.includes(".tool.")) {
       this.setAgentState(run.agentId, "coding");
     }
+  }
+
+  // Atividade ao vivo de tool calls: aplica o frame ao item corrente do run e
+  // publica chat.activity quando há mudança. Frames sem id ou que não alteram
+  // o ciclo de vida (progress/durable/input.ended) são ignorados. O item já
+  // passa por sanitizeActivity (truncamento + redação) antes de sair.
+  private trackChatActivity(run: ActiveRun, frame: SidecarEventFrame): void {
+    const data = frame.data ?? {};
+    const activities = run.activities ?? new Map<string, ChatActivityItem>();
+    run.activities = activities;
+    const current = typeof data.id === "string" ? activities.get(data.id) : undefined;
+    const updated = applyToolFrame(current, frame.type, data);
+    if (!updated) return;
+    activities.set(updated.id, updated);
+    this.deps.bus.publish({
+      type: "chat.activity",
+      payload: { agentId: run.agentId, activity: updated },
+    });
   }
 
   // ----------------------------------------------------------- waiting ----
@@ -720,6 +810,11 @@ export class Scheduler {
   }
 
   private releaseRun(run: ActiveRun): void {
+    // Idempotente: o abort libera o semáforo IMEDIATAMENTE (cancelamento ao
+    // vivo) e o finally de finishChatRun vira no-op — nunca decrementa duas
+    // vezes a carga do provider.
+    if (run.released) return;
+    run.released = true;
     this.runsByKey.delete(run.key);
     this.runsBySession.delete(run.sessionId);
     const stillBusy = [...this.runsByKey.values()].some((r) => r.agentId === run.agentId);
@@ -741,14 +836,42 @@ export class Scheduler {
 
   // -------------------------------------------------------------- abort ---
 
+  // Cancelamento ao vivo do chat (Fase 1):
+  // 1) mensagens AINDA NA FILA (pending — o agente está ocupado ou o tick não
+  //    rodou): status sai de 'pending' (o tick nunca as pega) + chat.done avisa
+  //    a UI;
+  // 2) turno EM ANDAMENTO: marca aborted (a guarda do awaitTurn sai no próximo
+  //    poll), interrompe a sessão no motor e libera o semáforo IMEDIATAMENTE
+  //    (releaseRun é idempotente; o finishChatRun resolve como "interrompido").
   async abortAgentChat(agentId: string): Promise<{ ok: boolean; error?: string }> {
     const run = [...this.runsByKey.values()].find((r) => r.kind === "chat" && r.agentId === agentId);
-    if (!run) return { ok: false, error: `nenhum chat em execução para '${agentId}'` };
+
+    let cancelledQueued = 0;
+    for (const msg of listPendingChatMessages()) {
+      if (msg.agentId !== agentId) continue;
+      // A mensagem do turno EM ANDAMENTO continua 'pending' até o
+      // finishChatRun terminar: não é fila — o abort do run publica o próprio
+      // chat.done (incluir aqui faria done duplicado para o mesmo turno).
+      if (run && msg.id === run.messageId) continue;
+      setChatMessageStatus(msg.id, "interrupted");
+      cancelledQueued += 1;
+      this.deps.bus.publish({
+        type: "chat.done",
+        payload: { agentId, ok: false, error: "interrompido pelo usuário" },
+      });
+    }
+
+    if (!run) {
+      if (cancelledQueued > 0) return { ok: true };
+      return { ok: false, error: `nenhum chat em execução para '${agentId}'` };
+    }
+
     run.aborted = true;
     const adapter = this.deps.sidecar.getAdapter();
     if (adapter) {
       await adapter.abortSession(run.sessionId, run.directory).catch(() => undefined);
     }
+    this.releaseRun(run);
     return { ok: true };
   }
 
@@ -968,6 +1091,14 @@ export class Scheduler {
 
 function truncate(text: string, max: number): string {
   return text.length > max ? `${text.slice(0, max)}…` : text;
+}
+
+// Espera pela fila (ms): da criação da mensagem de chat até o início do turno.
+// Data inválida -> 0 (nunca NaN persistido).
+function queueWaitOf(msg: ChatMessage): number {
+  const created = Date.parse(msg.createdAt);
+  if (!Number.isFinite(created)) return 0;
+  return Math.max(0, Date.now() - created);
 }
 
 function sleep(ms: number): Promise<void> {

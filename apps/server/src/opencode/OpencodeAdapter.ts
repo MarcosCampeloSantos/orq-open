@@ -134,14 +134,33 @@ export type SidecarEventFrame = {
   created?: number;
 };
 
+// Parte do content[] de uma mensagem assistant. Além de texto/reasoning,
+// tool calls (sonda real do motor v2.6.7): {type:"tool", id, name, executed,
+// state:{status:"completed"|"error"|"running"|"streaming", input, content,
+// error, metadata}} — base das atividades detalhadas do chat (Fase 1).
+export type SidecarMessagePart = {
+  type?: string;
+  text?: string;
+  id?: string;
+  name?: string;
+  executed?: boolean;
+  state?: {
+    status?: string;
+    input?: Record<string, unknown>;
+    content?: { type?: string; text?: string; uri?: string; mime?: string }[];
+    error?: { type?: string; message?: string } & Record<string, unknown>;
+    metadata?: Record<string, unknown>;
+  };
+};
+
 // Mensagem de sessão (GET /api/session/{id}/message): user traz payload.text;
-// assistant traz content[] com partes {type:"text",text} e — quando o modelo
-// raciocina — {type:"reasoning",text}; o turno ainda traz tokens reais
-// {input, output, reasoning, cache:{read, write}} (confirmado no storage do
-// motor v2.6.7; reasoning NÃO é subconjunto de output). type "idle" é o
-// desfecho do turno (outcome "succeeded"|"failed"; em falha, error com
-// {type, message} — ex.: provider.no-route). A API devolve MAIS RECENTE
-// PRIMEIRO: consumidores não devem depender da ordem.
+// assistant traz content[] com partes {type:"text",text}, {type:"reasoning",
+// text} (quando o modelo raciocina) e {type:"tool",...} (tool calls); o turno
+// ainda traz tokens reais {input, output, reasoning, cache:{read, write}}
+// (confirmado no storage do motor v2.6.7; reasoning NÃO é subconjunto de
+// output). type "idle" é o desfecho do turno (outcome "succeeded"|"failed";
+// em falha, error com {type, message} — ex.: provider.no-route). A API devolve
+// MAIS RECENTE PRIMEIRO: consumidores não devem depender da ordem.
 export type SidecarSessionMessage = {
   id?: string;
   sessionID?: string;
@@ -150,7 +169,7 @@ export type SidecarSessionMessage = {
   error?: { type?: string; message?: string } & Record<string, unknown>;
   time?: { created?: number };
   payload?: { text?: string } & Record<string, unknown>;
-  content?: { type?: string; text?: string }[];
+  content?: SidecarMessagePart[];
   tokens?: {
     input?: number;
     output?: number;

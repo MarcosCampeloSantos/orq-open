@@ -59,9 +59,27 @@ export const subagentInfoSchema = z.object({
 });
 export type SubagentInfo = z.infer<typeof subagentInfoSchema>;
 
+// Atividade detalhada do turno de chat (Fase 1): cada tool call do turno
+// (ler/escrever arquivo, comando, busca, delegação...). Persistida em
+// chat_messages.activities_json (v7) e ao vivo via SSE chat.activity.
+// summary/output já nascem truncados (~1.5 KB) e com segredos redigidos no
+// servidor — nunca transportam credenciais.
+export const chatActivitySchema = z.object({
+  id: z.string(),
+  kind: z.enum(["tool", "subagent"]),
+  name: z.string(),
+  status: z.enum(["running", "completed", "error"]),
+  summary: z.string().nullable(),
+  output: z.string().nullable(),
+});
+export type ChatActivityItem = z.infer<typeof chatActivitySchema>;
+
 // Mensagem de chat direto (2D) por agente — persistida em chat_messages.
 // reasoning/tokens_* são opcionais: só mensagens assistant de turnos com o
 // motor reportando usam (partes content[{type:"reasoning"}] + tokens do turno).
+// activities/durationMs/queueWaitMs (v7, Fase 1): só assistant — atividades
+// detalhadas do turno e tempos em ms (fila = tempo esperando o turno começar;
+// duração = tempo do turno). Ausentes em mensagens antigas/usuário.
 export const chatMessageSchema = z.object({
   id: z.string(),
   agentId: z.string(),
@@ -77,6 +95,9 @@ export const chatMessageSchema = z.object({
   tokensReasoning: z.number().nullable().optional(),
   tokensCacheRead: z.number().nullable().optional(),
   tokensTotal: z.number().nullable().optional(),
+  activities: z.array(chatActivitySchema).optional(),
+  durationMs: z.number().nullable().optional(),
+  queueWaitMs: z.number().nullable().optional(),
 });
 export type ChatMessage = z.infer<typeof chatMessageSchema>;
 
