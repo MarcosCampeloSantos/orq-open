@@ -96,6 +96,9 @@ export async function createCustomProvider(
 ): Promise<Outcome<{ id: string; models: string[] }>> {
   const home = isolatedHome();
   const id = input.id ? input.id : uniqueCustomId(slugify(input.name ?? "custom-model"));
+  // Higiene: bordas de baseUrl aparadas antes de gravar (cadastros futuros;
+  // dados existentes não são tocados).
+  const baseUrl = input.baseUrl.trim();
 
   const doc = readIsolatedConfig(home);
   if (doc?.providers?.[id]) {
@@ -103,7 +106,7 @@ export async function createCustomProvider(
   }
 
   const probe = await testConnectivity({
-    baseUrl: input.baseUrl,
+    baseUrl,
     apiKey: input.apiKey,
     protocol: input.protocol,
   });
@@ -114,7 +117,7 @@ export async function createCustomProvider(
     return { status: 422, error: "conectividade OK, mas nenhum modelo descoberto em <baseUrl>/models" };
   }
 
-  const settings: Record<string, string> = { baseURL: input.baseUrl };
+  const settings: Record<string, string> = { baseURL: baseUrl };
   if (input.apiKey) settings.apiKey = input.apiKey;
   const entry: EncodedProvider = {
     package: protocolToPackage(input.protocol ?? "openai-compatible"),
@@ -131,7 +134,7 @@ export async function createCustomProvider(
     ),
   };
   upsertProviderEntry(home, id, entry);
-  ensureProviderMeta(id, { baseUrl: input.baseUrl });
+  ensureProviderMeta(id, { baseUrl });
 
   return { ok: true, value: { id, models: probe.discoveredModels } };
 }
@@ -146,6 +149,8 @@ export async function updateProviderConfig(
   const doc = readIsolatedConfig(home);
   const entry = doc?.providers?.[providerId];
   const meta = getProviderMeta(providerId);
+  // Higiene: bordas de baseUrl aparadas antes de gravar (mesma regra da criação).
+  const baseUrl = input.baseUrl !== undefined ? input.baseUrl.trim() : undefined;
 
   const hasConfigFields =
     input.name !== undefined ||
@@ -164,7 +169,7 @@ export async function updateProviderConfig(
       error: `provider '${providerId}' é de integração — name/baseUrl/apiKey são gerenciados pelo motor`,
     };
   }
-  if (input.baseUrl !== undefined && input.baseUrl === "") {
+  if (baseUrl !== undefined && baseUrl === "") {
     return { status: 400, error: "baseUrl não pode ser vazia" };
   }
 
@@ -172,13 +177,13 @@ export async function updateProviderConfig(
     ensureProviderMeta(providerId, {
       maxConcurrency: input.maxConcurrency,
       enabled: input.enabled,
-      baseUrl: input.baseUrl ?? entry?.settings?.baseURL ?? null,
+      baseUrl: baseUrl ?? entry?.settings?.baseURL ?? null,
     });
   }
 
   if (entry && doc) {
     const settings = { ...entry.settings };
-    if (input.baseUrl !== undefined) settings.baseURL = input.baseUrl;
+    if (baseUrl !== undefined) settings.baseURL = baseUrl;
     if (input.apiKey !== undefined) {
       // undefined preserva; null limpa; string substitui. Nunca volta à resposta.
       if (input.apiKey === null) delete settings.apiKey;

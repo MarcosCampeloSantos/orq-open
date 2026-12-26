@@ -1,8 +1,8 @@
 import type { BadgeTone } from "./ui";
 
-// Estado do agente -> tom do Badge e rótulo curto (compartilhado pelo card em
-// Agentes e pelo header do AgentChatDrawer — mesma cor/mesma palavra em todo
-// o site; a cena 3D tem os próprios rótulos em scene/stateColors.ts).
+// Estado do agente -> tom do Badge e rótulo curto (compartilhado pelo header
+// do AgentChatDrawer — mesma cor/mesma palavra em todo o site; a cena 3D tem
+// os próprios rótulos em scene/stateColors.ts).
 export const AGENT_STATE_TONES: Record<string, BadgeTone> = {
   idle: "neutral",
   queued: "neutral",

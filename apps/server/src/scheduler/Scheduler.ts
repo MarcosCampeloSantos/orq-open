@@ -20,6 +20,7 @@ import type { OpencodeAdapter } from "../opencode/OpencodeAdapter.js";
 import type { SidecarManager } from "../sidecar/SidecarManager.js";
 import type { EventBus } from "../services/EventBus.js";
 import type { SidecarEventBridge } from "../services/SidecarEventBridge.js";
+import { hasTurnOutcome, resolveTurnOutcome } from "./turnOutcome.js";
 
 // Fila persistente do orquestrador:
 // - tarefas 'queued' (workflow) + mensagens de chat 'pending' (manuais) vivem no
@@ -47,6 +48,7 @@ type ActiveRun = {
   directory: string;
   taskId?: string;
   messageId?: string;
+  promptSentAt: number; // Date.now() antes do sendPrompt: base p/ mensagem "nova"
   aborted: boolean;
 };
 
@@ -183,8 +185,26 @@ export class Scheduler {
     directory: string,
     adapter: OpencodeAdapter,
   ): Promise<void> {
+    const promptSentAt = Date.now();
     const model = { id: agent.modelId as string, providerID: agent.providerId as string };
     let sessionId = getAgentRuntime(agent.id)?.activeSessionId ?? null;
+
+    // A sessão carrega o vínculo de modelo fixado na criação: se o agente
+    // mudou de provider/modelo (ou o provider sumiu da config isolada),
+    // reutilizar a sessão antiga faria o turno falhar com provider.no-route.
+    // Mismatch (ou sessão morta) -> descarta e recria abaixo.
+    if (sessionId) {
+      try {
+        const info = await adapter.getSession(sessionId, directory);
+        const bound = info?.model;
+        if (!info || !bound || bound.providerID !== model.providerID || bound.id !== model.id) {
+          sessionId = null;
+        }
+      } catch {
+        // Consulta transitória falhou: mantém a sessão; o sendPrompt abaixo
+        // reporta o erro real (ou recria se a sessão estiver morta).
+      }
+    }
 
     if (sessionId) {
       try {
@@ -220,6 +240,7 @@ export class Scheduler {
       sessionId,
       directory,
       messageId: msg.id,
+      promptSentAt,
       aborted: false,
     };
     this.registerRun(run);
@@ -327,6 +348,7 @@ export class Scheduler {
       model: { id: agent.modelId as string, providerID: agent.providerId as string },
       directory,
     });
+    const promptSentAt = Date.now();
     await adapter.sendPrompt(session.id, this.buildTaskPrompt(task), directory);
 
     // Abort pode ter chegado entre o fetch do prompt e aqui: se a task não está
@@ -345,6 +367,7 @@ export class Scheduler {
       sessionId: session.id,
       directory,
       taskId: task.id,
+      promptSentAt,
       aborted: false,
     };
     this.registerRun(run);
@@ -400,8 +423,12 @@ export class Scheduler {
   // ---------------------------------------------------------------- turn ----
 
   // Guarda da race do /wait ("returns at once when idle"): poll até o turno
-  // aparecer como running ANTES de bloquear no wait; depois lê a última
-  // mensagem assistant da sessão como resultado do turno.
+  // aparecer como running ANTES de bloquear no wait. O turno também pode
+  // terminar entre polls (falha rápida do motor, ex.: provider indisponível):
+  // nesse caso sai quando o desfecho (idle) do turno atual já existe. A
+  // interpretação das mensagens é lógica pura em turnOutcome.ts (ordena por
+  // `time.created`, idle 'failed' só do turno atual — nunca erro fantasma de
+  // turno antigo — e texto só de assistant após o último user).
   private async awaitTurn(run: ActiveRun): Promise<{ text: string | null; error: string | null }> {
     const adapter = this.deps.sidecar.getAdapter();
     if (!adapter) return { text: null, error: "side-car indisponível durante o turno" };
@@ -412,6 +439,7 @@ export class Scheduler {
       if (run.aborted) return { text: null, error: null };
       try {
         started = await adapter.isSessionActive(run.sessionId, run.directory);
+        if (!started && (await this.turnHasOutcome(run, adapter))) break;
       } catch {
         break;
       }
@@ -432,11 +460,20 @@ export class Scheduler {
 
     try {
       const messages = await adapter.listSessionMessages(run.sessionId, run.directory);
-      const last = [...messages].reverse().find((m) => m.type === "assistant");
-      const text = extractAssistantText(last);
-      return { text, error: null };
+      return resolveTurnOutcome(messages, run.promptSentAt);
     } catch (error) {
       return { text: null, error: `falha ao ler mensagens da sessão: ${String(error)}` };
+    }
+  }
+
+  // O turno já terminou (desfecho idle posterior ao prompt enviado)? Sai da
+  // espera "virar running" em falhas rápidas que terminam entre os polls.
+  private async turnHasOutcome(run: ActiveRun, adapter: OpencodeAdapter): Promise<boolean> {
+    try {
+      const messages = await adapter.listSessionMessages(run.sessionId, run.directory);
+      return hasTurnOutcome(messages, run.promptSentAt);
+    } catch {
+      return false;
     }
   }
 
@@ -633,21 +670,6 @@ export class Scheduler {
     );
     return sections.join("\n\n");
   }
-}
-
-// Extrai o texto da última mensagem assistant (content[{type:"text",text}]).
-function extractAssistantText(message: unknown): string | null {
-  if (!message || typeof message !== "object") return null;
-  const content = (message as { content?: unknown }).content;
-  if (!Array.isArray(content)) return null;
-  const parts: string[] = [];
-  for (const part of content) {
-    if (part && typeof part === "object" && (part as { type?: string }).type === "text") {
-      const text = (part as { text?: unknown }).text;
-      if (typeof text === "string") parts.push(text);
-    }
-  }
-  return parts.length > 0 ? parts.join("\n") : null;
 }
 
 function truncate(text: string, max: number): string {

@@ -2,18 +2,16 @@ import { useEffect, useState } from "react";
 import { Toaster } from "sonner";
 import { ConfirmHost } from "./components/confirm";
 import { APP_NAME } from "@orq-open/shared";
-import { AgentsTab } from "./components/AgentsTab";
 import { DemandsTab } from "./components/DemandsTab";
 import { ModelsTab } from "./components/ModelsTab";
 import { OfficeTab } from "./components/OfficeTab";
 import { useOrqStore } from "./store/useOrqStore";
 
-export type TabId = "escritorio" | "demandas" | "agentes" | "providers";
+export type TabId = "escritorio" | "demandas" | "providers";
 
 const TABS: { id: TabId; label: string; icon: string }[] = [
   { id: "escritorio", label: "Escritório", icon: "▦" },
   { id: "demandas", label: "Demandas", icon: "☰" },
-  { id: "agentes", label: "Agentes", icon: "◉" },
   { id: "providers", label: "Providers", icon: "⚙" },
 ];
 
@@ -85,7 +83,6 @@ export default function App() {
       <main className="flex-1 overflow-y-auto p-6">
         {tab === "escritorio" && <OfficeTab />}
         {tab === "demandas" && <DemandsTab />}
-        {tab === "agentes" && <AgentsTab />}
         {tab === "providers" && <ModelsTab />}
       </main>
 

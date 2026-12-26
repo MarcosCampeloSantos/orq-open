@@ -46,11 +46,14 @@ export type SidecarModelInfo = {
   limit?: { context?: number; output?: number };
 };
 
-// Session.Info (subconjunto exposto pela API local).
+// Session.Info (subconjunto exposto pela API local). `model` é o vínculo
+// fixado na criação da sessão (visível no GET /api/session/{id}): trocar o
+// modelo do agente NÃO altera sessões antigas — o scheduler compara e recria.
 export type SidecarSessionInfo = {
   id: string;
   title?: string | null;
   parentID?: string | null;
+  model?: { id?: string; providerID?: string } & Record<string, unknown>;
   time?: { created?: number; updated?: number };
   location?: { directory?: string };
 };
@@ -132,11 +135,16 @@ export type SidecarEventFrame = {
 };
 
 // Mensagem de sessão (GET /api/session/{id}/message): user traz payload.text;
-// assistant traz content[] com partes {type:"text",text}.
+// assistant traz content[] com partes {type:"text",text}; type "idle" é o
+// desfecho do turno (outcome "succeeded"|"failed"; em falha, error com
+// {type, message} — ex.: provider.no-route). A API devolve MAIS RECENTE
+// PRIMEIRO: consumidores não devem depender da ordem.
 export type SidecarSessionMessage = {
   id?: string;
   sessionID?: string;
   type?: string;
+  outcome?: string;
+  error?: { type?: string; message?: string } & Record<string, unknown>;
   time?: { created?: number };
   payload?: { text?: string } & Record<string, unknown>;
   content?: { type?: string; text?: string }[];
@@ -315,6 +323,26 @@ export class OpencodeAdapter {
   async listSessions(): Promise<SidecarSessionInfo[]> {
     const res = await this.request<{ data?: SidecarSessionInfo[] }>("GET", "/api/session");
     return res.data ?? [];
+  }
+
+  // GET /api/session/{id} — detalhes da sessão (inclui o vínculo `model`
+  // fixado na criação). 404 (sessão morta após restart do side-car) vira
+  // null; demais erros são propagados.
+  async getSession(sessionId: string, directory?: string): Promise<SidecarSessionInfo | null> {
+    try {
+      const res = await this.request<SidecarSessionInfo | { data?: SidecarSessionInfo }>(
+        "GET",
+        `/api/session/${encodeURIComponent(sessionId)}`,
+        undefined,
+        undefined,
+        directory,
+      );
+      if (res && typeof res === "object" && "data" in res && res.data) return res.data;
+      return (res as SidecarSessionInfo | null) ?? null;
+    } catch (error) {
+      if ((error as SidecarHttpError)?.status === 404) return null;
+      throw error;
+    }
   }
 
   // POST /api/session — cria sessão. Body real (probe 1–5):

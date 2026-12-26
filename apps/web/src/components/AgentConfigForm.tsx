@@ -2,160 +2,26 @@ import { useState } from "react";
 import { toast } from "sonner";
 import type { AgentConfig, ProviderPublic } from "@orq-open/shared";
 import { patchJson } from "../api";
-import { AgentChatDrawer } from "../features/chat/AgentChatDrawer";
 import { useOrqStore } from "../store/useOrqStore";
-import { ErrorPanel, Placeholder } from "./OfficeTab";
-import { AGENT_STATE_LABELS, AGENT_STATE_TONES } from "./agentState";
-import { Alert, Badge } from "./ui";
+import { Alert } from "./ui";
 
-// Agentes: cards dos 6 agentes padrão + editor com seletores encadeados
-// Provedor -> Modelo -> Reasoning. Badge de estado vivo (SSE) + chat direto.
+// Editor de configuração do agente — ex-aba Agentes (removida a pedido do
+// usuário: configuração, visualização e comunicação concentram-se no
+// escritório); renderizado pelo AgentChatDrawer no modo Configurar.
+// Seletores encadeados Provedor -> Modelo -> Reasoning + avisos de valor
+// órfão + toggles enabled/memória + salvar (PATCH /api/agents/:id).
+// Layout em coluna única: o drawer é estreito (max-w-md).
 
-export function AgentsTab() {
-  const snapshot = useOrqStore((s) => s.snapshot);
-  const hydrating = useOrqStore((s) => s.hydrating);
-  const hydrateError = useOrqStore((s) => s.hydrateError);
-  const hydrate = useOrqStore((s) => s.hydrate);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [chatAgentId, setChatAgentId] = useState<string | null>(null);
-
-  if (!snapshot) {
-    if (hydrateError) return <ErrorPanel message={hydrateError} onRetry={hydrate} />;
-    if (hydrating) return <Placeholder text="carregando agentes…" />;
-    return <ErrorPanel message="estado indisponível" onRetry={hydrate} />;
-  }
-
-  const selected = snapshot.agents.find((agent) => agent.id === selectedId) ?? null;
-
-  return (
-    <section className="space-y-4">
-      <header className="flex items-center justify-between">
-        <div>
-          <h2 className="text-xl font-semibold">Agentes</h2>
-          <p className="text-sm text-slate-400">{snapshot.agents.length} agente(s) no escritório</p>
-        </div>
-        <button
-          type="button"
-          onClick={hydrate}
-          className="rounded-md border border-slate-700 px-3 py-1.5 text-xs text-slate-300 hover:bg-slate-800"
-        >
-          Atualizar
-        </button>
-      </header>
-
-      <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
-        {snapshot.agents.map((agent) => (
-          <AgentCard
-            key={agent.id}
-            agent={agent}
-            providers={snapshot.providers}
-            active={selectedId === agent.id}
-            onSelect={() => setSelectedId(selectedId === agent.id ? null : agent.id)}
-            onChat={() => setChatAgentId(agent.id)}
-          />
-        ))}
-      </div>
-
-      {selected && (
-        <AgentEditor
-          key={selected.id}
-          agent={selected}
-          providers={snapshot.providers}
-          onClose={() => setSelectedId(null)}
-          onSaved={() => {
-            setSelectedId(null);
-            void hydrate();
-          }}
-        />
-      )}
-
-      {chatAgentId && <AgentChatDrawer agentId={chatAgentId} onClose={() => setChatAgentId(null)} />}
-    </section>
-  );
-}
-
-function AgentCard({
+export function AgentConfigForm({
   agent,
   providers,
-  active,
-  onSelect,
-  onChat,
-}: {
-  agent: AgentConfig;
-  providers: ProviderPublic[];
-  active: boolean;
-  onSelect: () => void;
-  onChat: () => void;
-}) {
-  const provider = providers.find((candidate) => candidate.id === agent.providerId);
-  return (
-    <div
-      role="button"
-      tabIndex={0}
-      onClick={onSelect}
-      onKeyDown={(event) => {
-        if (event.key === "Enter" || event.key === " ") onSelect();
-      }}
-      className={`cursor-pointer rounded-xl border p-4 text-left transition-colors ${
-        active
-          ? "border-indigo-500/60 bg-indigo-500/10"
-          : "border-slate-800 bg-slate-900 hover:border-slate-700"
-      }`}
-    >
-      <div className="flex items-center justify-between gap-2">
-        <p className="text-sm font-semibold">{agent.name}</p>
-        <div className="flex items-center gap-1.5">
-          <Badge tone={AGENT_STATE_TONES[agent.state] ?? "neutral"} dot title={agent.stateMessage ?? undefined}>
-            {AGENT_STATE_LABELS[agent.state] ?? agent.state}
-          </Badge>
-          <Badge tone={agent.enabled ? "success" : "neutral"}>
-            {agent.enabled ? "ativo" : "inativo"}
-          </Badge>
-        </div>
-      </div>
-      <p className="text-xs text-slate-400">{agent.roleTitle}</p>
-      <div className="mt-3 space-y-1 text-[11px] text-slate-500">
-        <p>
-          Provedor:{" "}
-          <span className="text-slate-300">{provider ? provider.name : "— não definido —"}</span>
-        </p>
-        <p>
-          Modelo: <span className="text-slate-300">{agent.modelId ?? "—"}</span>
-          {agent.reasoningEffort ? (
-            <>
-              {" "}
-              · reasoning: <span className="text-slate-300">{agent.reasoningEffort}</span>
-            </>
-          ) : null}
-        </p>
-      </div>
-      <div className="mt-3 flex justify-end">
-        <button
-          type="button"
-          onClick={(event) => {
-            event.stopPropagation();
-            onChat();
-          }}
-          className="rounded-md border border-indigo-400/25 bg-indigo-400/10 px-2.5 py-1 text-[11px] font-semibold text-indigo-300/90 hover:bg-indigo-400/15"
-        >
-          Conversar
-        </button>
-      </div>
-    </div>
-  );
-}
-
-function AgentEditor({
-  agent,
-  providers,
-  onClose,
   onSaved,
 }: {
   agent: AgentConfig;
   providers: ProviderPublic[];
-  onClose: () => void;
   onSaved: () => void;
 }) {
+  const hydrate = useOrqStore((s) => s.hydrate);
   const [name, setName] = useState(agent.name);
   const [roleTitle, setRoleTitle] = useState(agent.roleTitle);
   const [systemPrompt, setSystemPrompt] = useState(agent.systemPrompt);
@@ -199,6 +65,7 @@ function AgentEditor({
         canWriteMemory,
       });
       toast.success("alterações salvas");
+      void hydrate();
       onSaved();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err));
@@ -208,19 +75,10 @@ function AgentEditor({
   }
 
   return (
-    <div className="rounded-xl border border-slate-700 bg-slate-900 p-5">
-      <div className="mb-4 flex items-center justify-between">
-        <h3 className="text-sm font-semibold text-indigo-300">Editor — {agent.id}</h3>
-        <button
-          type="button"
-          onClick={onClose}
-          className="rounded-md border border-slate-700 px-2 py-1 text-xs text-slate-400 hover:bg-slate-800"
-        >
-          fechar
-        </button>
-      </div>
+    <div className="space-y-4">
+      <h3 className="text-sm font-semibold text-indigo-300">Configuração — {agent.id}</h3>
 
-      <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+      <div className="grid grid-cols-1 gap-4">
         <label className="block text-xs text-slate-400">
           Nome
           <input
@@ -239,7 +97,7 @@ function AgentEditor({
         </label>
       </div>
 
-      <label className="mt-4 block text-xs text-slate-400">
+      <label className="block text-xs text-slate-400">
         System prompt
         <textarea
           value={systemPrompt}
@@ -249,7 +107,7 @@ function AgentEditor({
         />
       </label>
 
-      <div className="mt-4 grid grid-cols-1 gap-4 md:grid-cols-3">
+      <div className="grid grid-cols-1 gap-4">
         <label className="block text-xs text-slate-400">
           Provedor
           <select
@@ -311,14 +169,14 @@ function AgentEditor({
       </div>
 
       {effortMissing && (
-        <p className="mt-2 text-[11px] text-amber-300/80">
+        <p className="text-[11px] text-amber-300/80">
           O reasoning salvo ('{reasoningEffort}') não está mais entre os valores suportados pelo
           modelo — escolha outro ou salve como "nenhum".
         </p>
       )}
 
       {(providerMissing || modelMissing) && (
-        <Alert tone="warning" className="mt-3">
+        <Alert tone="warning">
           <div className="space-y-1">
             {providerMissing && (
               <p>
@@ -334,7 +192,7 @@ function AgentEditor({
         </Alert>
       )}
 
-      <div className="mt-4 flex flex-wrap items-center gap-4 text-xs text-slate-300">
+      <div className="flex flex-wrap items-center gap-4 text-xs text-slate-300">
         <label className="flex items-center gap-2">
           <input
             type="checkbox"
@@ -353,7 +211,7 @@ function AgentEditor({
         </label>
       </div>
 
-      <div className="mt-4 flex justify-end">
+      <div className="flex justify-end">
         <button
           type="button"
           onClick={save}
