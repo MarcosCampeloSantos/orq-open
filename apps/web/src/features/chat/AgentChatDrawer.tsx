@@ -1,11 +1,13 @@
 import { useEffect, useRef, useState } from "react";
-import type { AgentConfig, ChatMessage } from "@orq-open/shared";
+import type { AgentConfig, ChatMessage, SubagentInfo } from "@orq-open/shared";
 import { getJson, postJson } from "../../api";
 import { useOrqStore } from "../../store/useOrqStore";
 import { AgentConfigForm } from "../../components/AgentConfigForm";
 import { AGENT_STATE_LABELS, AGENT_STATE_TONES } from "../../components/agentState";
 import { Alert, Badge } from "../../components/ui";
+import { AgentStatusBanner } from "./AgentStatusBanner";
 import { ChatMessageBubble, ChatStreamingBubble, formatTokenCount } from "./ChatMessageBubble";
+import { SubagentsPanel } from "./SubagentsPanel";
 
 // Drawer de chat direto 2D por agente — ponto de comunicação E configuração do
 // escritório (a aba Agentes foi removida; tudo vive aqui):
@@ -14,6 +16,10 @@ import { ChatMessageBubble, ChatStreamingBubble, formatTokenCount } from "./Chat
 // - streaming ao vivo (chat.delta + chat.reasoning) + resumo de tool calls
 //   (chat.tool) — bolhas em ChatMessageBubble.tsx;
 // - badge de estado vivo do agente (agent.state via SSE);
+// - banner de espera ao vivo (AgentStatusBanner: fila/dependência/aprovação/
+//   subagentes — faixa destacada no header) + card de subagentes do turno
+//   (SubagentsPanel acima do input; lista de GET /api/agents/:id/chat,
+//   recarregada quando o agent.state indica mudança na espera 'subagent');
 // - botão Abortar (POST /api/agents/:id/abort);
 // - aviso quando o agente não tem provider/modelo (POST devolve 409);
 // - modo Configurar (botão no header): AgentConfigForm — provider/modelo/
@@ -40,6 +46,7 @@ export function AgentChatDrawer({ agentId, onClose }: { agentId: string; onClose
 
   const [mode, setMode] = useState<"chat" | "config">("chat");
   const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [subagents, setSubagents] = useState<SubagentInfo[]>([]);
   const [loading, setLoading] = useState(true);
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
@@ -70,10 +77,14 @@ export function AgentChatDrawer({ agentId, onClose }: { agentId: string; onClose
 
   async function loadHistory() {
     try {
-      const result = await getJson<{ messages: ChatMessage[] }>(`/api/agents/${agentId}/chat`);
+      const result = await getJson<{
+        messages: ChatMessage[];
+        subagents?: SubagentInfo[];
+      }>(`/api/agents/${agentId}/chat`);
       // Merge (não replace): um loadHistory defasado não apaga a mensagem
       // otimista recém-anexada pelo send().
       setMessages((current) => mergeMessages(result.messages, current));
+      setSubagents(result.subagents ?? []);
       setError(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -85,6 +96,7 @@ export function AgentChatDrawer({ agentId, onClose }: { agentId: string; onClose
   useEffect(() => {
     setLoading(true);
     setMessages([]); // troca de agente: não mesclar mensagens do agente anterior
+    setSubagents([]); // ... nem subagentes de um turno anterior
     void loadHistory();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [agentId]);
@@ -104,6 +116,34 @@ export function AgentChatDrawer({ agentId, onClose }: { agentId: string; onClose
     const el = scrollRef.current;
     if (el) el.scrollTop = el.scrollHeight;
   }, [messages, stream?.text, stream?.reasoning, stream?.running]);
+
+  // Subagentes ao vivo: o agent.state chega quando a contagem/mensagem da
+  // espera 'subagent' muda (gatilho do servidor — o tracker parentID roda no
+  // scheduler). Recarrega a rota de chat para renovar a lista recolhível —
+  // inclusive ao SAIR da espera (limpa o card).
+  const waitingKey = `${agent?.waitingReason ?? ""}::${agent?.stateMessage ?? ""}`;
+  const lastWaitingKey = useRef(waitingKey);
+  useEffect(() => {
+    if (lastWaitingKey.current === waitingKey) return;
+    const previous = lastWaitingKey.current;
+    lastWaitingKey.current = waitingKey;
+    if (waitingKey.startsWith("subagent::") || previous.startsWith("subagent::")) {
+      void refreshSubagents();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [waitingKey]);
+
+  async function refreshSubagents() {
+    try {
+      const result = await getJson<{ messages: ChatMessage[]; subagents?: SubagentInfo[] }>(
+        `/api/agents/${agentId}/chat`,
+      );
+      setSubagents(result.subagents ?? []);
+      setMessages((current) => mergeMessages(result.messages, current));
+    } catch {
+      // card de subagentes é acompanhamento do turno: falha não trava o chat
+    }
+  }
 
   async function send() {
     const content = input.trim();
@@ -163,7 +203,8 @@ export function AgentChatDrawer({ agentId, onClose }: { agentId: string; onClose
             </div>
             <p className="truncate text-[11px] text-slate-500">
               {agent?.roleTitle ?? ""}
-              {agent?.stateMessage ? ` — ${agent.stateMessage}` : ""}
+              {/* Mensagem-base no subtítulo; durante espera o banner assume */}
+              {agent?.stateMessage && !agent.waitingReason ? ` — ${agent.stateMessage}` : ""}
               {totalTokens > 0 ? ` · ${formatTokenCount(totalTokens)} tokens` : ""}
             </p>
           </div>
@@ -186,6 +227,9 @@ export function AgentChatDrawer({ agentId, onClose }: { agentId: string; onClose
             </button>
           </div>
         </div>
+
+        {/* Banner de espera ao vivo (fila/dependência/aprovação/subagentes) */}
+        <AgentStatusBanner agent={agent} />
 
         {mode === "config" && agent ? (
           /* Modo Configurar: editor do agente (ex-aba Agentes) */
@@ -239,6 +283,8 @@ export function AgentChatDrawer({ agentId, onClose }: { agentId: string; onClose
               </Alert>
             )}
             <div className="border-t border-slate-800 p-3">
+              {/* Card compacto: subagentes do turno atual (recolhível) */}
+              <SubagentsPanel subagents={subagents} />
               <div className="flex items-end gap-2">
                 <textarea
                   value={input}

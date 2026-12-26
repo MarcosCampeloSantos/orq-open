@@ -19,7 +19,8 @@ function invalidPayload(reply: FastifyReply, error: ZodIssuesShape) {
 }
 
 // Chat direto 2D por agente:
-// - GET  /api/agents/:id/chat      -> histórico persistido (chat_messages).
+// - GET  /api/agents/:id/chat      -> histórico persistido (chat_messages) +
+//   estado vivo do agente + subagentes rastreados (hidratação do drawer).
 // - POST /api/agents/:id/chat      -> enfileira mensagem manual (prioridade 1);
 //   agente inválido (desabilitado/sem provider/modelo/provider off) -> 409 com
 //   mensagem clara e NADA persistido.
@@ -30,7 +31,13 @@ export function registerChatRoutes(app: FastifyInstance, scheduler: Scheduler): 
     if (!agent) {
       return reply.code(404).send({ error: `Agente '${request.params.id}' não encontrado` });
     }
-    return { messages: listChatMessages(request.params.id) };
+    // status: estado/mensagem/espera ao vivo (vista do scheduler); subagents:
+    // sessões filhas rastreadas via parentID (lista recolhível do drawer).
+    return {
+      messages: listChatMessages(request.params.id),
+      status: scheduler.getAgentStatus(request.params.id),
+      subagents: scheduler.listSubagents(request.params.id),
+    };
   });
 
   app.post<{ Params: { id: string } }>("/api/agents/:id/chat", async (request, reply) => {

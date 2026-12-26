@@ -7,6 +7,7 @@ import type {
   Workflow,
   WorkflowStep,
 } from "@orq-open/shared";
+import { getAgentWaiting } from "../services/agentWaiting.js";
 
 // v3: providers guarda SOMENTE metadados próprios (catálogo vive na config
 // isolada do motor — ver sidecar/configGenerator.ts e services/modelCatalog.ts).
@@ -95,6 +96,10 @@ function parseJson<T>(value: string): T {
 }
 
 export function toAgentConfig(row: AgentRow): AgentConfig {
+  // Espera ao vivo (memória do scheduler): quando presente, a mensagem exibida
+  // é a da espera (mesma do evento agent.state); os campos waiting* são
+  // opcionais no contrato e não têm coluna no SQLite.
+  const waiting = getAgentWaiting(row.id);
   return {
     id: row.id,
     name: row.name,
@@ -112,7 +117,9 @@ export function toAgentConfig(row: AgentRow): AgentConfig {
     },
     enabled: Boolean(row.enabled),
     state: row.state as AgentState,
-    stateMessage: row.state_message ?? null,
+    stateMessage: waiting?.message ?? (row.state_message ?? null),
+    waitingForAgentId: waiting?.forAgentId ?? null,
+    waitingReason: waiting?.reason ?? null,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };

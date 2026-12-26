@@ -92,14 +92,21 @@ export const useOrqStore = create<OrqStore>()((set, get) => ({
       case "agent.state": {
         const snapshot = get().snapshot;
         if (!snapshot) return;
+        const { agentId, state, stateMessage, waitingForAgentId, waitingReason } = event.payload;
         set({
           snapshot: {
             ...snapshot,
-            agents: snapshot.agents.map((agent) =>
-              agent.id === event.payload.agentId
-                ? { ...agent, state: event.payload.state }
-                : agent,
-            ),
+            agents: snapshot.agents.map((agent) => {
+              if (agent.id !== agentId) return agent;
+              const next = { ...agent, state };
+              // Os 3 campos de exibição viajam juntos no evento (o servidor os
+              // publica sempre); aplica IMEDIATAMENTE — o banner de espera e o
+              // card de subagentes do drawer reagem no mesmo frame, sem refetch.
+              if (stateMessage !== undefined) next.stateMessage = stateMessage ?? null;
+              if (waitingForAgentId !== undefined) next.waitingForAgentId = waitingForAgentId ?? null;
+              if (waitingReason !== undefined) next.waitingReason = waitingReason ?? null;
+              return next;
+            }),
           },
         });
         return;

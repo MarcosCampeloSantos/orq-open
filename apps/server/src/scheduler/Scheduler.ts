@@ -1,5 +1,13 @@
-import type { AgentConfig, AgentState, ChatMessage, Task, TaskStatus } from "@orq-open/shared";
-import { getAgentById, getAgentRuntime, setAgentRuntime } from "../db/agents.js";
+import type {
+  AgentConfig,
+  AgentState,
+  ChatMessage,
+  SubagentInfo,
+  Task,
+  TaskStatus,
+  WaitingReason,
+} from "@orq-open/shared";
+import { getAgentById, getAgentRuntime, listAgents, setAgentRuntime } from "../db/agents.js";
 import {
   createAssistantChatMessage,
   listPendingChatMessages,
@@ -11,15 +19,18 @@ import {
   getTask,
   listQueuedTasks,
   listTasks,
+  listWaitingApprovalTasks,
   requeueRunningTasks,
   updateTask,
 } from "../db/tasks.js";
 import { getWorkflowById } from "../db/workflows.js";
 import type { SidecarEventFrame } from "../opencode/OpencodeAdapter.js";
 import type { OpencodeAdapter } from "../opencode/OpencodeAdapter.js";
+import { getAgentWaiting, setAgentWaiting, type AgentWaitingState } from "../services/agentWaiting.js";
 import type { SidecarManager } from "../sidecar/SidecarManager.js";
 import type { EventBus } from "../services/EventBus.js";
 import type { SidecarEventBridge } from "../services/SidecarEventBridge.js";
+import { SubagentTracker } from "./subagentTracker.js";
 import {
   extractTurnDetails,
   hasTurnOutcome,
@@ -27,6 +38,12 @@ import {
   type TurnDetails,
   type TurnOutcome,
 } from "./turnOutcome.js";
+import {
+  formatApprovalMessage,
+  formatDependencyMessage,
+  formatQueueMessage,
+  formatSubagentMessage,
+} from "./waitingMessages.js";
 
 // Fila persistente do orquestrador:
 // - tarefas 'queued' (workflow) + mensagens de chat 'pending' (manuais) vivem no
@@ -56,6 +73,9 @@ type ActiveRun = {
   messageId?: string;
   promptSentAt: number; // Date.now() antes do sendPrompt: base p/ mensagem "nova"
   aborted: boolean;
+  // Mensagem-base do turno (exibida quando não há espera ativa): ao limpar
+  // waitingReason 'subagent' o estado volta para esta mensagem.
+  baseMessage: string;
 };
 
 type SchedulerDeps = {
@@ -89,7 +109,13 @@ export class Scheduler {
   private readonly runsBySession = new Map<string, ActiveRun>();
   private readonly agentBusy = new Set<string>();
   private readonly providerLoad = new Map<string, number>();
-  private readonly agentStateCache = new Map<string, AgentState>();
+  // Vista de exibição por agente (estado + mensagem-base) e chave da última
+  // tupla emitida no evento agent.state (dedup: message/waiting mudam sem
+  // trocar state também precisam publicar). Espera vive em services/agentWaiting.
+  private readonly agentViews = new Map<string, { state: AgentState; baseMessage: string | null }>();
+  private readonly lastEmitted = new Map<string, string>();
+  // Subagentes (sessões filhas por parentID) das sessões ativas.
+  private readonly subagents = new SubagentTracker();
 
   private timer: ReturnType<typeof setInterval> | null = null;
   private ticking = false;
@@ -130,18 +156,21 @@ export class Scheduler {
     this.ticking = true;
     try {
       const status = this.deps.sidecar.status();
-      if (!status.running || !status.ready) return; // fila persistente: tenta de novo depois
-      const adapter = this.deps.sidecar.getAdapter();
-      if (!adapter) return;
-
-      // 1) Chat manual primeiro (prioridade maior), sem atropelar turnos ativos.
-      for (const msg of listPendingChatMessages()) {
-        await this.tryStartChat(msg, adapter);
+      const adapter = status.running && status.ready ? this.deps.sidecar.getAdapter() : null;
+      if (adapter) {
+        // 1) Chat manual primeiro (prioridade maior), sem atropelar turnos ativos.
+        for (const msg of listPendingChatMessages()) {
+          await this.tryStartChat(msg, adapter);
+        }
+        // 2) Tasks do workflow (prioridade 0), ordem de fila.
+        for (const task of listQueuedTasks()) {
+          await this.tryStartTask(task, adapter);
+        }
       }
-      // 2) Tasks do workflow (prioridade 0), ordem de fila.
-      for (const task of listQueuedTasks()) {
-        await this.tryStartTask(task, adapter);
-      }
+      // 3) Esperas ao vivo (fila/dependência/aprovação): derivadas do SQLite +
+      //    semáforos em memória; NÃO dependem do motor pronto (a fila existe
+      //    mesmo com o side-car fora e a UI deve mostrar o motivo da espera).
+      this.reconcileWaitingStates();
     } catch (error) {
       this.deps.logger.warn(`scheduler tick: ${String(error)}`);
     } finally {
@@ -248,9 +277,12 @@ export class Scheduler {
       messageId: msg.id,
       promptSentAt,
       aborted: false,
+      baseMessage: "chat em andamento",
     };
     this.registerRun(run);
-    this.setAgentState(agent.id, "thinking", "chat em andamento");
+    // Turno ativo: limpa qualquer espera anterior (fila/dependência/aprovação/
+    // subagentes) e publica a mensagem-base.
+    this.setAgentState(agent.id, "thinking", run.baseMessage, null);
     void this.finishChatRun(run);
   }
 
@@ -304,7 +336,9 @@ export class Scheduler {
       finalState = "error";
     } finally {
       this.releaseRun(run);
-      this.setAgentState(agentId, finalState, null);
+      // Fim de turno: descarta subagentes rastreados e limpa espera/mensagem.
+      this.subagents.clear(run.sessionId);
+      this.setAgentState(agentId, finalState, null, null);
       this.deps.bus.publish({ type: "chat.done", payload: { agentId, ok, error } });
     }
   }
@@ -340,15 +374,26 @@ export class Scheduler {
 
   // Task só executa quando todos os dependsOn do step estão 'done'.
   private isEligible(task: Task): boolean {
+    return this.findBlockingStep(task) === null;
+  }
+
+  // Primeira dependência não satisfeita (ou null): base da espera 'dependency'
+  // e da elegibilidade da fila.
+  private findBlockingStep(task: Task): { agentId: string | null; name: string } | null {
     const demand = getDemand(task.demandId);
-    if (!demand?.workflowId) return true;
+    if (!demand?.workflowId) return null;
     const workflow = getWorkflowById(demand.workflowId);
     const step = workflow?.steps.find((s) => s.stepKey === task.stepKey);
-    if (!step || step.dependsOn.length === 0) return true;
+    if (!step || step.dependsOn.length === 0) return null;
     const all = listTasks(task.demandId);
-    return step.dependsOn.every((key) =>
-      all.some((t) => t.stepKey === key && t.status === "done"),
-    );
+    for (const key of step.dependsOn) {
+      if (all.some((t) => t.stepKey === key && t.status === "done")) continue;
+      // Dependência não satisfeita: agente da etapa upstream (ou a própria key).
+      const depTask = all.find((t) => t.stepKey === key);
+      const depAgent = depTask?.agentId ? getAgentById(depTask.agentId) : undefined;
+      return { agentId: depTask?.agentId ?? null, name: depAgent?.name ?? key };
+    }
+    return null;
   }
 
   private async startTaskRun(
@@ -375,6 +420,7 @@ export class Scheduler {
     }
 
     updateTask(task.id, { status: "running", startedAt: new Date().toISOString(), errorMessage: null });
+    const baseMessage = `etapa '${task.stepKey}' em andamento`;
     const run: ActiveRun = {
       key: task.id,
       kind: "task",
@@ -384,9 +430,11 @@ export class Scheduler {
       taskId: task.id,
       promptSentAt,
       aborted: false,
+      baseMessage,
     };
     this.registerRun(run);
-    this.setAgentState(agent.id, "thinking", `etapa '${task.stepKey}' em andamento`);
+    // Turno ativo: limpa espera anterior e publica a mensagem-base.
+    this.setAgentState(agent.id, "thinking", baseMessage, null);
     this.publishTask(task.id, task.demandId, "running", null);
     void this.finishTaskRun(run);
   }
@@ -431,7 +479,9 @@ export class Scheduler {
       finalState = "error";
     } finally {
       this.releaseRun(run);
-      this.setAgentState(run.agentId, finalState, null);
+      // Fim de turno: descarta subagentes rastreados e limpa espera/mensagem.
+      this.subagents.clear(run.sessionId);
+      this.setAgentState(run.agentId, finalState, null, null);
     }
   }
 
@@ -507,6 +557,12 @@ export class Scheduler {
   // ------------------------------------------------------------ frames ----
 
   private onFrame(frame: SidecarEventFrame): void {
+    // Subagentes: frames de sessões FILHAS (parentID) atualizam o tracker e a
+    // espera 'subagent' do pai — antes do lookup de run (o frame é da sessão
+    // filha, não da sessão ativa do app).
+    const parentSessionId = this.subagents.applyFrame(frame);
+    if (parentSessionId) this.refreshSubagentWaiting(parentSessionId);
+
     const data = frame.data ?? {};
     const sessionId = typeof data.sessionID === "string" ? data.sessionID : undefined;
     const run = sessionId ? this.runsBySession.get(sessionId) : undefined;
@@ -545,11 +601,110 @@ export class Scheduler {
       return;
     }
     // Badges de estado do agente (sinal secundário; a conclusão vem do awaitTurn).
+    // waiting NÃO é tocado aqui: um turno com subagentes roda (thinking/coding)
+    // enquanto a espera 'subagent' permanece visível.
     if (frame.type === "session.execution.started") {
       this.setAgentState(run.agentId, "thinking");
     } else if (frame.type.includes(".tool.")) {
       this.setAgentState(run.agentId, "coding");
     }
+  }
+
+  // ----------------------------------------------------------- waiting ----
+
+  // Espera 'subagent' do pai: filhos em execução -> mensagem contada; nenhum
+  // em execução -> limpa e restaura a mensagem-base do turno.
+  private refreshSubagentWaiting(parentSessionId: string): void {
+    const run = this.runsBySession.get(parentSessionId);
+    if (!run) return; // pai não é run ativa do app: tracker guarda, UI não consome
+    const running = this.subagents.runningCount(parentSessionId);
+    if (running > 0) {
+      const message = formatSubagentMessage(running);
+      if (message) {
+        this.updateAgentStatus(run.agentId, {
+          waiting: { reason: "subagent", forAgentId: null, message },
+        });
+      }
+      return;
+    }
+    if (getAgentWaiting(run.agentId)?.reason === "subagent") {
+      this.updateAgentStatus(run.agentId, { stateMessage: run.baseMessage, waiting: null });
+    }
+  }
+
+  // Reconciliação por tick: agentes PARADOS ganham/perdem a espera derivada do
+  // banco (gate de aprovação, dependência de etapa, semáforo do provider).
+  // Agente com turno ativo é pulado (start/fim de run já limparam a espera).
+  // Idempotente: só escreve/publica quando a causa mudou.
+  private reconcileWaitingStates(): void {
+    for (const agent of listAgents()) {
+      if (this.agentBusy.has(agent.id)) continue;
+      const cause = this.findWaitingCause(agent);
+      const current = getAgentWaiting(agent.id);
+      if (!cause && !current) continue;
+      if (
+        cause &&
+        current &&
+        cause.reason === current.reason &&
+        cause.forAgentId === current.forAgentId &&
+        cause.message === current.message
+      ) {
+        continue;
+      }
+      this.updateAgentStatus(agent.id, { waiting: cause });
+    }
+  }
+
+  // Causa de espera de um agente PARADO, em ordem de prioridade: aprovação
+  // (gate) > dependência (nenhuma task elegível: todas travadas em etapa
+  // upstream) > fila (há task elegível, mas o semáforo do provider está
+  // cheio). Agente sem nada na fila/gate -> null (ocioso não 'espera').
+  private findWaitingCause(agent: AgentConfig): AgentWaitingState | null {
+    for (const task of listWaitingApprovalTasks()) {
+      if (task.agentId === agent.id) {
+        return { reason: "approval", forAgentId: null, message: formatApprovalMessage() };
+      }
+    }
+    const queued = listQueuedTasks().filter((t) => t.agentId === agent.id);
+    if (queued.length === 0) return null;
+    let blocker: { agentId: string | null; name: string } | null = null;
+    let hasEligible = false;
+    for (const task of queued) {
+      const step = this.findBlockingStep(task);
+      if (step) {
+        if (!blocker) blocker = step;
+      } else {
+        hasEligible = true;
+      }
+    }
+    if (!hasEligible && blocker) {
+      return {
+        reason: "dependency",
+        forAgentId: blocker.agentId,
+        message: formatDependencyMessage(blocker.name),
+      };
+    }
+    // Fila: task elegível existe, mas o semáforo do provider está cheio. Sem
+    // provider o step seria 'blocked' (checkAgentRunnable), não espera.
+    if (hasEligible && agent.providerId && !this.hasProviderCapacity(agent)) {
+      const holder = this.findProviderHolder(agent.providerId);
+      return {
+        reason: "queue",
+        forAgentId: holder?.id ?? null,
+        message: formatQueueMessage(holder?.name ?? null),
+      };
+    }
+    return null;
+  }
+
+  // Agente segurando vaga do semáforo do provider (para a mensagem de fila).
+  private findProviderHolder(providerId: string | null): { id: string; name: string } | null {
+    if (!providerId) return null;
+    for (const run of this.runsByKey.values()) {
+      const agent = getAgentById(run.agentId);
+      if (agent?.providerId === providerId) return { id: agent.id, name: agent.name };
+    }
+    return null;
   }
 
   // --------------------------------------------------------------- runs ----
@@ -661,11 +816,113 @@ export class Scheduler {
     this.deps.bus.publish({ type: "task.updated", payload: { taskId, demandId, status, message } });
   }
 
-  private setAgentState(agentId: string, state: AgentState, message?: string | null): void {
-    setAgentRuntime(agentId, message === undefined ? { state } : { state, stateMessage: message });
-    if (this.agentStateCache.get(agentId) === state) return;
-    this.agentStateCache.set(agentId, state);
-    this.deps.bus.publish({ type: "agent.state", payload: { agentId, state } });
+  // -------------------------------------------------------------- estado ----
+
+  // Atualiza estado/mensagem/espera de um agente e publica agent.state quando a
+  // tupla de exibição muda. Semântica dos parâmetros:
+  // - message: undefined = mantém a mensagem atual; string/null = define;
+  // - waiting: undefined = mantém; null = limpa; objeto = define (a mensagem
+  //   exibida passa a ser waiting.message até a espera ser limpa).
+  // waiting NÃO vai para o SQLite (services/agentWaiting é memória): sem
+  // migration, re-derivado no primeiro tick após restart.
+  private setAgentState(
+    agentId: string,
+    state: AgentState,
+    message?: string | null,
+    waiting?: AgentWaitingState | null,
+  ): void {
+    this.updateAgentStatus(agentId, {
+      state,
+      ...(message !== undefined ? { stateMessage: message } : {}),
+      ...(waiting !== undefined ? { waiting } : {}),
+    });
+  }
+
+  private updateAgentStatus(
+    agentId: string,
+    patch: {
+      state?: AgentState;
+      stateMessage?: string | null;
+      waiting?: AgentWaitingState | null;
+    },
+  ): void {
+    const view = this.statusView(agentId);
+    if (patch.state !== undefined) view.state = patch.state;
+    if (patch.stateMessage !== undefined) view.baseMessage = patch.stateMessage;
+    if (patch.waiting !== undefined) setAgentWaiting(agentId, patch.waiting);
+
+    // Persiste estado/mensagem (waiting fica só em memória).
+    if (patch.state !== undefined || patch.stateMessage !== undefined) {
+      setAgentRuntime(agentId, {
+        ...(patch.state !== undefined ? { state: patch.state } : {}),
+        ...(patch.stateMessage !== undefined ? { stateMessage: patch.stateMessage } : {}),
+      });
+    }
+
+    // Dedup pela tupla de EXIBIÇÃO (state + mensagem visível + espera): mudança
+    // só de mensagem/espera também publica — o store aplica imediatamente.
+    const waiting = getAgentWaiting(agentId);
+    const stateMessage = waiting?.message ?? view.baseMessage;
+    const key = statusTupleKey(view.state, stateMessage, waiting);
+    if (this.lastEmitted.get(agentId) === key) return;
+    this.lastEmitted.set(agentId, key);
+    this.deps.bus.publish({
+      type: "agent.state",
+      payload: {
+        agentId,
+        state: view.state,
+        stateMessage,
+        waitingReason: waiting?.reason ?? null,
+        waitingForAgentId: waiting?.forAgentId ?? null,
+      },
+    });
+  }
+
+  // Vista de exibição do agente (lazy: primeira leitura vem do SQLite).
+  private statusView(agentId: string): { state: AgentState; baseMessage: string | null } {
+    let view = this.agentViews.get(agentId);
+    if (!view) {
+      const runtime = getAgentRuntime(agentId);
+      view = { state: runtime?.state ?? "idle", baseMessage: runtime?.stateMessage ?? null };
+      this.agentViews.set(agentId, view);
+      // Seed da chave de dedup: a primeira atualização idêntica não reemite
+      // (o frontend já tem a verdade pelo snapshot inicial).
+      const waiting = getAgentWaiting(agentId);
+      this.lastEmitted.set(
+        agentId,
+        statusTupleKey(view.state, waiting?.message ?? view.baseMessage, waiting),
+      );
+    }
+    return view;
+  }
+
+  // ------------------------------------------------------------- público ----
+
+  // Status vivo do agente (vista + espera em memória) — usado por
+  // GET /api/agents/:id/chat para hidratar drawer/banner.
+  getAgentStatus(agentId: string): {
+    state: AgentState;
+    stateMessage: string | null;
+    waitingReason: WaitingReason | null;
+    waitingForAgentId: string | null;
+  } | null {
+    if (!getAgentById(agentId)) return null;
+    const view = this.statusView(agentId);
+    const waiting = getAgentWaiting(agentId);
+    return {
+      state: view.state,
+      stateMessage: waiting?.message ?? view.baseMessage,
+      waitingReason: waiting?.reason ?? null,
+      waitingForAgentId: waiting?.forAgentId ?? null,
+    };
+  }
+
+  // Subagentes da sessão ativa do agente (lista vazia sem run ativa).
+  listSubagents(agentId: string): SubagentInfo[] {
+    for (const run of this.runsByKey.values()) {
+      if (run.agentId === agentId) return this.subagents.list(run.sessionId);
+    }
+    return [];
   }
 
   // Prompt da task: demanda + resultados upstream + feedback de rework +
@@ -715,4 +972,17 @@ function truncate(text: string, max: number): string {
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+// Chave de dedup do evento agent.state: tupla de EXIBIÇÃO (estado + mensagem
+// visível + motivo/de quem se espera). Mudança só de mensagem/espera também
+// publica. Separação por NUL — mensagens humanas nunca contêm esse caractere.
+function statusTupleKey(
+  state: AgentState,
+  stateMessage: string | null,
+  waiting: AgentWaitingState | null,
+): string {
+  return [state, stateMessage ?? "", waiting?.reason ?? "", waiting?.forAgentId ?? ""].join(
+    "\u0000",
+  );
 }

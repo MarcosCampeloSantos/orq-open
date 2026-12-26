@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { agentConfigSchema, agentStateSchema } from "./agents.js";
+import { agentConfigSchema, agentStateSchema, waitingReasonSchema } from "./agents.js";
 import { providerPublicSchema } from "./providers.js";
 import { demandSchema, taskSchema, taskStatusSchema, workflowSchema } from "./workflow.js";
 
@@ -26,6 +26,12 @@ export const sseEventSchema = z.discriminatedUnion("type", [
     payload: z.object({
       agentId: z.string(),
       state: agentStateSchema,
+      // Exibição ao vivo: mensagem humana + motivo da espera (queue/dependency/
+      // approval/subagent). O servidor emite os três campos juntos (null quando
+      // não há mensagem/espera); o store aplica imediatamente no snapshot.
+      stateMessage: z.string().nullable().optional(),
+      waitingForAgentId: z.string().nullable().optional(),
+      waitingReason: waitingReasonSchema.nullable().optional(),
     }),
   }),
   z.object({

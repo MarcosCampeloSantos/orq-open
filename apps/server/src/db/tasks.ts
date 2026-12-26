@@ -53,6 +53,16 @@ export function listQueuedTasks(): Task[] {
   return rows.map(toTask);
 }
 
+// Gates de aprovação humana: o Orchestrator nasce task 'waiting_approval'
+// quando o step exige aprovação (antes de começar). O scheduler deriva a
+// espera 'approval' ("aguardando sua aprovação") a partir daqui.
+export function listWaitingApprovalTasks(): Task[] {
+  const rows = queryAll<TaskRow>(
+    `SELECT ${TASK_COLUMNS} FROM tasks WHERE status = 'waiting_approval' ORDER BY rowid`,
+  );
+  return rows.map(toTask);
+}
+
 export type TaskStatusPatch = {
   status?: TaskStatus;
   result?: string | null;

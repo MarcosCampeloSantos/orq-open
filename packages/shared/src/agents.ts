@@ -19,6 +19,12 @@ export const deskPositionSchema = z.object({
 });
 export type DeskPosition = z.infer<typeof deskPositionSchema>;
 
+// Motivo pelo qual o agente está parado esperando (exibição ao vivo no chat):
+// fila (semáforo do provider), dependência (etapa upstream), aprovação (gate)
+// ou subagentes (sessões filhas em execução). Em memória — sem coluna SQLite.
+export const waitingReasonSchema = z.enum(["queue", "dependency", "approval", "subagent"]);
+export type WaitingReason = z.infer<typeof waitingReasonSchema>;
+
 export const agentConfigSchema = z.object({
   id: z.string(),
   name: z.string(),
@@ -34,10 +40,24 @@ export const agentConfigSchema = z.object({
   // Estado vivo do agente no scheduler (persistido em agents.state).
   state: agentStateSchema,
   stateMessage: z.string().nullable(),
+  // Espera ao vivo (memória do scheduler, não persistida): por que o agente
+  // está parado e de quem/qué agente está esperando. Opcionais por contrato.
+  waitingForAgentId: z.string().nullable().optional(),
+  waitingReason: waitingReasonSchema.nullable().optional(),
   createdAt: z.string(),
   updatedAt: z.string(),
 });
 export type AgentConfig = z.infer<typeof agentConfigSchema>;
+
+// Subagente rastreado pelo scheduler: sessão do motor criada com parentID
+// ligada à sessão ativa do agente (vínculo confirmado no OpenAPI v2.6.7).
+export const subagentInfoSchema = z.object({
+  id: z.string(),
+  title: z.string(),
+  status: z.enum(["running", "idle", "done", "error"]),
+  modelId: z.string().nullable().optional(),
+});
+export type SubagentInfo = z.infer<typeof subagentInfoSchema>;
 
 // Mensagem de chat direto (2D) por agente — persistida em chat_messages.
 // reasoning/tokens_* são opcionais: só mensagens assistant de turnos com o
