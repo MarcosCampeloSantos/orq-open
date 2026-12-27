@@ -3,7 +3,7 @@ import { useFrame } from "@react-three/fiber";
 import { Html } from "@react-three/drei";
 import type { AgentConfig } from "@orq-open/shared";
 import * as THREE from "three";
-import { stateVisual } from "./stateColors";
+import { deskVisual } from "./waitingVisual";
 
 // Estação low-poly de um agente: mesa + cadeira + monitor (tela emissiva na cor
 // do estado) + avatar estilizado. Animações sutis via useFrame SEM alocação no
@@ -22,7 +22,10 @@ const ARM_BASE_ROTATION = -0.95; // braços apoiados na direção do teclado
 
 export function AgentDesk({ agent, position, selected, onSelectAgent }: AgentDeskProps) {
   const [hovered, setHovered] = useState(false);
-  const visual = stateVisual(agent.state);
+  // Estado base + overlay de espera (waitingReason): badge/anel/tela seguem a
+  // família de cor do motivo quando o agente está parado esperando (delegação,
+  // aprovação, fila...). Sem espera, é o stateVisual do estado.
+  const visual = deskVisual(agent);
   const enabled = agent.enabled;
 
   const torsoRef = useRef<THREE.Group>(null);
@@ -358,7 +361,7 @@ export function AgentDesk({ agent, position, selected, onSelectAgent }: AgentDes
           <p className="text-[11px] font-semibold leading-tight text-slate-100">{agent.name}</p>
           <p className="text-[9px] leading-tight text-slate-400">{agent.roleTitle}</p>
           <span
-            className="rounded-full px-1.5 py-px text-[9px] font-medium leading-tight"
+            className="max-w-[12rem] truncate rounded-full px-1.5 py-px text-[9px] font-medium leading-tight"
             style={{ backgroundColor: badgeBackground, color: visual.color }}
           >
             {visual.label}

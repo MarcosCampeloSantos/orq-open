@@ -5,7 +5,8 @@ import { useOrqStore } from "../store/useOrqStore";
 import { AgentChatDrawer } from "../features/chat/AgentChatDrawer";
 import { OfficeScene, type OfficeControls } from "../scene/OfficeScene";
 import { WebGLErrorBoundary, isWebGLAvailable } from "../scene/WebGLErrorBoundary";
-import { STATE_COLORS, stateVisual, isActiveState } from "../scene/stateColors";
+import { STATE_COLORS, isActiveState } from "../scene/stateColors";
+import { deskVisual } from "../scene/waitingVisual";
 import { Alert } from "./ui";
 import { PermissionsModal } from "./PermissionsModal";
 import { RotateCcw, ShieldCheck, TriangleAlert } from "lucide-react";
@@ -251,6 +252,12 @@ export function OfficeTab() {
               {visual.label}
             </span>
           ))}
+          {/* Overlay de espera (waitingVisual): quando o agente está parado
+              esperando algo, o badge mostra a mensagem humana na cor do
+              motivo — a legenda de estados não lista motivos (seria poluir). */}
+          <span className="text-[10px] text-slate-500">
+            mensagem no badge = aguardando (cor do motivo)
+          </span>
         </div>
       </div>
 
@@ -341,7 +348,10 @@ function FlatDesk({
       </div>
     );
   }
-  const visual = stateVisual(agent.state);
+  // Mesmo overlay de espera do balão 3D (waitingVisual.deskVisual): com
+  // waitingReason preenchido o badge mostra a mensagem humana na cor do
+  // motivo; sem espera, o rótulo do estado.
+  const visual = deskVisual(agent);
   return (
     <button
       type="button"
@@ -360,7 +370,7 @@ function FlatDesk({
       </div>
       <div className="flex items-center justify-between">
         <span
-          className="rounded-full px-1.5 py-0.5 text-[10px] font-medium"
+          className="min-w-0 truncate rounded-full px-1.5 py-0.5 text-[10px] font-medium"
           style={{ backgroundColor: `${visual.color}1f`, color: visual.color }}
         >
           {visual.label}
