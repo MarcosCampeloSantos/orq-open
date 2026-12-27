@@ -40,10 +40,6 @@ export function ProviderCard({
   // Modelos que o endpoint expõe mas o motor mantém bloqueados até autenticar
   // (builtin sem credencial): exibidos desabilitados na lista.
   const blockedCount = card.models.filter((model) => model.available === false).length;
-  // Modelos marcados pela verificação de acesso: a conta atual não pode usá-los.
-  const accessBlockedCount = card.models.filter(
-    (model) => model.access?.status === "blocked",
-  ).length;
 
   function commitConcurrency() {
     const value = Number(concurrencyDraft);
@@ -107,13 +103,6 @@ export function ProviderCard({
           {blockedCount > 0
             ? `Sem credencial conectada — ${blockedCount} modelo(s) ficam desabilitados até autenticar (conta ou chave de API).`
             : "Sem credencial conectada — autentique-se para usar os modelos deste provider."}
-        </Alert>
-      )}
-
-      {accessBlockedCount > 0 && (
-        <Alert tone="warning" className="mt-2">
-          {accessBlockedCount} modelo(s) sem acesso com a conta/credencial atual — saldo, cota ou
-          permissão (o motivo aparece no badge de cada modelo).
         </Alert>
       )}
 
