@@ -9,7 +9,13 @@ import {
   Settings,
   X,
 } from "lucide-react";
-import type { AgentConfig, ChatMessage, SubagentInfo } from "@orq-open/shared";
+import type {
+  AgentConfig,
+  ChatMessage,
+  PermissionRequest,
+  QuestionForm,
+  SubagentInfo,
+} from "@orq-open/shared";
 import { getJson, postJson } from "../../api";
 import { useOrqStore } from "../../store/useOrqStore";
 import { AgentConfigForm } from "../../components/AgentConfigForm";
@@ -17,6 +23,7 @@ import { AGENT_STATE_LABELS, AGENT_STATE_TONES } from "../../components/agentSta
 import { Alert, Badge } from "../../components/ui";
 import { AgentStatusBanner } from "./AgentStatusBanner";
 import { ChatComposer } from "./ChatComposer";
+import { InteractionCards } from "./InteractionCards";
 import { ChatMessageBubble, ChatStreamingBubble, formatTokenCount } from "./ChatMessageBubble";
 import { EmptyState } from "./EmptyState";
 import { SubagentsPanel } from "./SubagentsPanel";
@@ -139,6 +146,7 @@ export function AgentChatDrawer({ agentId, onClose }: { agentId: string; onClose
   const doneSeq = useOrqStore((s) => s.chatDoneSeq[agentId] ?? 0);
   const resetChatStream = useOrqStore((s) => s.resetChatStream);
   const clearChatStream = useOrqStore((s) => s.clearChatStream);
+  const syncAgentInteractions = useOrqStore((s) => s.syncAgentInteractions);
 
   const agent = snapshot?.agents.find((candidate) => candidate.id === agentId) ?? null;
 
@@ -296,11 +304,21 @@ export function AgentChatDrawer({ agentId, onClose }: { agentId: string; onClose
         messages: ChatMessage[];
         subagents?: SubagentInfo[];
         context?: ContextUsage;
+        pendingPermissions?: PermissionRequest[];
+        pendingForms?: QuestionForm[];
       }>(`/api/agents/${agentId}/chat`);
       // Merge (não replace): um loadHistory defasado não apaga a mensagem
       // otimista recém-anexada pelo send().
       setMessages((current) => mergeMessages(result.messages, current));
       setSubagents(result.subagents ?? []);
+      // Interações ao vivo do agente (permissões/perguntas): a rota é a fonte
+      // mais fresca do agente aberto — o badge do Escritório e os cards ficam
+      // sincronizados já na abertura do chat (eventos SSE mantêm depois).
+      syncAgentInteractions(
+        agentId,
+        result.pendingPermissions ?? [],
+        result.pendingForms ?? [],
+      );
       // Fase 3: a barra acompanha o histórico (chat.done recarrega e o
       // turno novo reporta os tokens reais da sessão atual).
       setContext(result.context ?? null);
@@ -801,6 +819,10 @@ export function AgentChatDrawer({ agentId, onClose }: { agentId: string; onClose
             <div className="border-t border-slate-800 px-5 py-4">
               {/* Card compacto: subagentes do turno atual (recolhível) */}
               <SubagentsPanel subagents={subagents} />
+              {/* Interações ao vivo aguardando o usuário (permissões +
+                  perguntas) — independentes do streaming: a espera é do
+                  usuário, não do turno. Sempre acima do composer. */}
+              <InteractionCards agentId={agentId} />
               {/* Fase 5: composer integrado — caixa única rounded-2xl com
                   textarea auto-resize + botão circular Enviar/Parar dentro
                   (canto inferior direito). Enter envia; Shift+Enter quebra. */}

@@ -35,17 +35,19 @@ const WAITING_META: Record<WaitingReason, { label: string; strip: string; dot: s
     strip: "border-cyan-400/20 bg-cyan-400/[0.06] text-cyan-200/90",
     dot: "bg-cyan-400",
   },
-  // Interações ao vivo do motor (Bloco 2 adiciona os cards de resposta; aqui é
-  // só o tom do banner — permissão pede ação de segurança, pergunta é input).
+  // Interações ao vivo do motor (cards de resposta em InteractionCards.tsx;
+  // aqui é só o tom do banner). Âmbar = permissão (mesma família do badge do
+  // Escritório e do card); índigo = pergunta (input, mesma família do
+  // formulário).
   permission: {
     label: "permissão",
-    strip: "border-rose-400/20 bg-rose-400/[0.06] text-rose-200/90",
-    dot: "bg-rose-400",
+    strip: "border-amber-400/20 bg-amber-400/[0.06] text-amber-200/90",
+    dot: "bg-amber-400",
   },
   question: {
     label: "pergunta",
-    strip: "border-teal-400/20 bg-teal-400/[0.06] text-teal-200/90",
-    dot: "bg-teal-400",
+    strip: "border-indigo-400/20 bg-indigo-400/[0.06] text-indigo-200/90",
+    dot: "bg-indigo-400",
   },
 };
 

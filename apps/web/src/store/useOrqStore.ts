@@ -1,5 +1,11 @@
 import { create } from "zustand";
-import type { AppStateSnapshot, ChatActivityItem, SseEvent } from "@orq-open/shared";
+import type {
+  AppStateSnapshot,
+  ChatActivityItem,
+  PermissionRequest,
+  QuestionForm,
+  SseEvent,
+} from "@orq-open/shared";
 import { getJson } from "../api";
 
 // Store único do frontend:
@@ -44,6 +50,12 @@ type OrqStore = {
   // gatilho para recarregar o histórico persistido).
   chatDoneSeq: Record<string, number>;
   lastHandoffs: HandoffItem[];
+  // Interações ao vivo aguardando resposta do usuário, por agentId
+  // (deduplicadas por id). Fonte: hidratação do snapshot + fatia do chat +
+  // eventos interaction.* — o badge do Escritório e o modal já refletem os
+  // pedidos ativos logo após o F5, sem abrir nenhum chat.
+  pendingPermissions: Record<string, PermissionRequest[]>;
+  pendingForms: Record<string, QuestionForm[]>;
 
   hydrate: () => Promise<void>;
   applyEvent: (event: SseEvent) => void;
@@ -51,11 +63,32 @@ type OrqStore = {
   resetChatStream: (agentId: string) => void;
   clearChatStream: (agentId: string) => void;
   setEngineStatus: (status: EngineLifeState | null) => void;
+  // Sincroniza a fatia de interações de UM agente (chamado ao carregar
+  // GET /api/agents/:id/chat — o drawer é a fonte mais fresca do agente
+  // aberto; o snapshot global cobre os demais).
+  syncAgentInteractions: (
+    agentId: string,
+    permissions: PermissionRequest[],
+    forms: QuestionForm[],
+  ) => void;
   // Remove handoffs com mais de maxAgeMs (usado pelas linhas de handoff 3D).
   pruneHandoffs: (maxAgeMs: number) => void;
 };
 
 const EMPTY_STREAM: ChatStream = { text: "", reasoning: "", running: false, activities: [] };
+
+// Upsert por id: o mesmo item pode chegar repetido (reentrega de frame /
+// refetch); substitui no lugar e preserva a ordem de chegada.
+function upsertById<T extends { id: string }>(list: T[], item: T): T[] {
+  const index = list.findIndex((candidate) => candidate.id === item.id);
+  if (index >= 0) return list.map((candidate, i) => (i === index ? item : candidate));
+  return [...list, item];
+}
+
+// Remove por id (interaction.*.resolved): devolve a lista sem o item.
+function removeById<T extends { id: string }>(list: T[], id: string): T[] {
+  return list.filter((candidate) => candidate.id !== id);
+}
 
 // EventSource singleton: startEvents é idempotente (StrictMode-safe).
 let eventSource: EventSource | null = null;
@@ -70,12 +103,21 @@ export const useOrqStore = create<OrqStore>()((set, get) => ({
   chatStreams: {},
   chatDoneSeq: {},
   lastHandoffs: [],
+  pendingPermissions: {},
+  pendingForms: {},
 
   hydrate: async () => {
     set({ hydrating: true });
     try {
       const snapshot = await getJson<AppStateSnapshot>("/api/state");
-      set({ snapshot, hydrateError: null });
+      // As interações pendentes viajam DENTRO do snapshot: hidratar por aqui é
+      // o que faz badge e modal já listarem pedidos ativos após o F5.
+      set({
+        snapshot,
+        pendingPermissions: snapshot.pendingPermissions,
+        pendingForms: snapshot.pendingForms,
+        hydrateError: null,
+      });
     } catch (err) {
       set({ hydrateError: err instanceof Error ? err.message : String(err) });
     } finally {
@@ -86,7 +128,11 @@ export const useOrqStore = create<OrqStore>()((set, get) => ({
   applyEvent: (event) => {
     switch (event.type) {
       case "state.snapshot":
-        set({ snapshot: event.payload });
+        set({
+          snapshot: event.payload,
+          pendingPermissions: event.payload.pendingPermissions,
+          pendingForms: event.payload.pendingForms,
+        });
         return;
 
       case "agent.state": {
@@ -218,6 +264,58 @@ export const useOrqStore = create<OrqStore>()((set, get) => ({
         return;
       }
 
+      // Interações ao vivo (permissões + perguntas): asked/created trazem o
+      // item completo (upsert por id); resolved traz só o id (remove o card).
+      case "interaction.permission.asked": {
+        const { agentId, request } = event.payload;
+        const current = get().pendingPermissions[agentId] ?? [];
+        set({
+          pendingPermissions: {
+            ...get().pendingPermissions,
+            [agentId]: upsertById(current, request),
+          },
+        });
+        return;
+      }
+
+      case "interaction.permission.resolved": {
+        const { agentId, requestId } = event.payload;
+        const current = get().pendingPermissions[agentId];
+        if (!current) return;
+        set({
+          pendingPermissions: {
+            ...get().pendingPermissions,
+            [agentId]: removeById(current, requestId),
+          },
+        });
+        return;
+      }
+
+      case "interaction.form.created": {
+        const { agentId, form } = event.payload;
+        const current = get().pendingForms[agentId] ?? [];
+        set({
+          pendingForms: {
+            ...get().pendingForms,
+            [agentId]: upsertById(current, form),
+          },
+        });
+        return;
+      }
+
+      case "interaction.form.resolved": {
+        const { agentId, formId } = event.payload;
+        const current = get().pendingForms[agentId];
+        if (!current) return;
+        set({
+          pendingForms: {
+            ...get().pendingForms,
+            [agentId]: removeById(current, formId),
+          },
+        });
+        return;
+      }
+
       case "engine.status":
         set({ engineStatus: event.payload.status });
         return;
@@ -252,6 +350,12 @@ export const useOrqStore = create<OrqStore>()((set, get) => ({
     set({ chatStreams: { ...get().chatStreams, [agentId]: { ...EMPTY_STREAM, running: false } } }),
 
   setEngineStatus: (status) => set({ engineStatus: status }),
+
+  syncAgentInteractions: (agentId, permissions, forms) =>
+    set((state) => ({
+      pendingPermissions: { ...state.pendingPermissions, [agentId]: permissions },
+      pendingForms: { ...state.pendingForms, [agentId]: forms },
+    })),
 
   pruneHandoffs: (maxAgeMs) => {
     const cutoff = Date.now() - maxAgeMs;
