@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import type { ChatActivityItem, ChatMessage } from "@orq-open/shared";
 import { RotateCcw, X } from "lucide-react";
 import { ChatActivityPanel } from "./ChatActivityPanel";
@@ -6,22 +6,22 @@ import { MarkdownContent } from "./MarkdownContent";
 import { MessageActionsMenu } from "./MessageActionsMenu";
 import { getLiveStatusPreview } from "./reasoningPreview";
 
-// Bolhas do chat direto (Fase 4 — UX arejado):
-// - ChatMessageBubble: mensagem persistida (histórico) — bolha com respiro
-//   (px-4 py-3, text-sm), resposta assistant em Markdown seguro
-//   (MarkdownContent) e rodapé de metadados discreto (horário, duração/fila,
-//   tokens e badge de origem em linha com gap-x-3/gap-y-1). Pensamento e
-//   atividades NÃO renderizam mais sozinhos: o menu ⋯ no canto superior
-//   direito (MessageActionsMenu) oferece "Ver raciocínio", "Ver ações (N)"
-//   (peek inline controlado por useState — nunca fecha sozinho em re-render)
-//   e "Copiar resposta". "Tentar novamente" só em mensagem do usuário
-//   falhou/interrompida;
-// - ChatStreamingBubble: resposta em andamento — SEM bloco de "Pensamento"
-//   aberto e SEM painel de atividades por padrão. Uma única linha discreta
-//   (reticências animadas + mini frase de getLiveStatusPreview) mostra o que
-//   o agente está fazendo; clicável (quando há o que espiar) para revelar
-//   raciocínio/atividades ao vivo inline. O texto (chat.delta) entra como
-//   texto leve; Markdown completo só na mensagem persistida do chat.done.
+// Bolhas do chat direto (Fase 5 — largura fixa + colapso suave):
+// - ChatMessageBubble: mensagem persistida (histórico). Largura FIXA por
+//   papel — assistente `w-full` dentro do container do drawer (o modo largo
+//   acompanha naturalmente), usuário compacto à direita (indigo sutil);
+//   expandir "Ver raciocínio"/"Ver ações" inline SÓ aumenta a altura (painel
+//   `chat-collapse`: grid-template-rows 0fr->1fr + opacity, sem teto de
+//   altura/scroll interno) — a largura do card nunca muda. Estado dos peeks
+//   controlado por useState (nunca fecha sozinho em re-render). Resposta em
+//   Markdown seguro (MarkdownContent) + rodapé de metadados arejado
+//   (gap-x-3 gap-y-1). Entrada da mensagem: fade + leve translateY.
+// - ChatStreamingBubble: mesma casca/largura da resposta persistida (a troca
+//   no chat.done não salta). `text` já chega REVELADO suavemente (o hook
+//   useSmoothStream roda no drawer). Sem bloco de "Pensamento" aberto: UMA
+//   linha discreta (reticências animadas + mini frase de getLiveStatusPreview
+//   com fade na troca) mostra o que o agente está fazendo; clicável (quando
+//   há o que espiar) revela raciocínio/atividades ao vivo no mesmo colapso.
 // Tokens/tempos: só o que o motor reportou — sem dado, o item é omitido
 // (nunca estimativa). Textos de UI não citam o motor de execução.
 
@@ -80,16 +80,16 @@ function originLabel(message: ChatMessage): string | null {
   return null;
 }
 
-// Reticências vivas (fade em cascata, sutil): a animação respeita
-// motion-reduce (animate-none) e o conjunto é aria-hidden — a mini frase ao
-// lado é o conteúdo de fato.
+// Reticências vivas (pulso suave em cascata via .chat-dot; o delay por ponto
+// é inline). aria-hidden — a mini frase ao lado é o conteúdo de fato; em
+// prefers-reduced-motion a regra guarda-chuva do index.css congela os pontos.
 function LiveDots() {
   return (
     <span className="flex shrink-0 items-center gap-0.5" aria-hidden>
       {[0, 1, 2].map((index) => (
         <span
           key={index}
-          className="h-1 w-1 animate-pulse rounded-full bg-current motion-reduce:animate-none"
+          className="chat-dot h-1 w-1 rounded-full bg-current"
           style={{ animationDelay: `${index * 220}ms` }}
         />
       ))}
@@ -120,6 +120,23 @@ function ReasoningPeek({ text, onClose }: { text: string; onClose: () => void })
       <p className="mt-1.5 whitespace-pre-wrap break-words text-[11px] italic leading-relaxed text-slate-400">
         {text}
       </p>
+    </div>
+  );
+}
+
+// Wrapper de expansão/colapso (grid 0fr->1fr + opacity via .chat-collapse):
+// o conteúdo cresce em altura SEM teto (sem scroll interno) e a largura do
+// card não muda. Fechado: inert tira o conteúdo do tab-order/árvore acessível.
+function CollapsePanel({
+  open,
+  children,
+}: {
+  open: boolean;
+  children: ReactNode;
+}) {
+  return (
+    <div className={`chat-collapse ${open ? "chat-collapse-open" : ""}`}>
+      <div inert={!open}>{children}</div>
     </div>
   );
 }
@@ -156,11 +173,15 @@ export function ChatMessageBubble({
   const [showActivities, setShowActivities] = useState(false);
 
   return (
-    <div className={`flex ${isUser ? "justify-end" : "justify-start"}`}>
+    <div className={`chat-msg-in flex ${isUser ? "justify-end" : "justify-start"}`}>
+      {/* Largura FIXA: assistente w-full (container do drawer já tem respiro);
+          usuário compacto à direita. O expandir inline só cresce em altura. */}
       <div
-        className={`relative max-w-[85%] rounded-xl px-4 py-3 text-sm ${
-          isUser ? "bg-indigo-500/20 text-indigo-100" : "bg-slate-800 text-slate-200"
-        }`}
+        className={
+          isUser
+            ? "relative max-w-[80%] rounded-2xl rounded-br-md border border-indigo-400/20 bg-indigo-500/10 px-4 py-3 text-sm leading-relaxed text-indigo-100"
+            : "relative w-full rounded-2xl rounded-bl-md border border-slate-700/40 bg-slate-800/40 px-4 py-3 text-sm leading-relaxed text-slate-200"
+        }
       >
         {!isUser && (
           <MessageActionsMenu
@@ -177,15 +198,24 @@ export function ChatMessageBubble({
         ) : (
           <MarkdownContent text={message.content} />
         )}
-        {!isUser && showReasoning && reasoningText.length > 0 && (
-          <ReasoningPeek text={message.reasoning ?? ""} onClose={() => setShowReasoning(false)} />
-        )}
-        {!isUser && showActivities && activities.length > 0 && (
-          <ChatActivityPanel
-            activities={activities}
-            defaultOpen
-            onClose={() => setShowActivities(false)}
-          />
+        {/* Peeks só existem em mensagem do assistente (usuário nunca traz
+            raciocínio/atividades — evita nó morto na árvore acessível). */}
+        {!isUser && (
+          <>
+            <CollapsePanel open={showReasoning && reasoningText.length > 0}>
+              <ReasoningPeek
+                text={message.reasoning ?? ""}
+                onClose={() => setShowReasoning(false)}
+              />
+            </CollapsePanel>
+            <CollapsePanel open={showActivities && activities.length > 0}>
+              <ChatActivityPanel
+                activities={activities}
+                defaultOpen
+                onClose={() => setShowActivities(false)}
+              />
+            </CollapsePanel>
+          </>
         )}
         {/* Rodapé de metadados: itens discretos e arejados (gap-x-3/gap-y-1) —
             horário, duração/fila do turno, tokens e origem; nada colado. */}
@@ -227,6 +257,8 @@ export function ChatStreamingBubble({
   reasoning,
   activities,
 }: {
+  // Texto JÁ revelado suavemente (useSmoothStream roda no drawer — o scroll
+  // inteligente acompanha o reveal, não o backlog bruto).
   text: string;
   reasoning: string;
   activities: ChatActivityItem[];
@@ -241,39 +273,47 @@ export function ChatStreamingBubble({
     activities,
     hasContent: text.length > 0,
   });
+  const peekShown = peekOpen && peekable;
 
   return (
-    <div className="flex justify-start">
-      <div className="max-w-[85%] rounded-xl bg-slate-800 px-4 py-3 text-sm text-slate-200">
+    <div className="chat-msg-in flex justify-start">
+      {/* Mesma casca/largura da resposta persistida (w-full): a troca no
+          chat.done não muda o leiaute — só o conteúdo assume. */}
+      <div className="w-full rounded-2xl rounded-bl-md border border-slate-700/40 bg-slate-800/40 px-4 py-3 text-sm leading-relaxed text-slate-200">
         {/* Linha única e arejada do estado ao vivo: reticências sutis + mini
-            frase (truncate de 1 linha — não empurra o layout). Clicável para
-            espiar o reasoning/atividades quando há o que ver. */}
+            frase (truncate de 1 linha — não empurra o layout; fade curto a
+            cada troca de frase via key). Clicável para espiar o
+            reasoning/atividades quando há o que ver. */}
         {preview &&
           (peekable ? (
             <button
               type="button"
               onClick={() => setPeekOpen((value) => !value)}
-              aria-expanded={peekOpen}
-              title={peekOpen ? "Ocultar detalhes ao vivo" : "Espiar raciocínio/ações ao vivo"}
+              aria-expanded={peekShown}
+              title={peekShown ? "Ocultar detalhes ao vivo" : "Espiar raciocínio/ações ao vivo"}
               className="flex w-full items-center gap-2 text-left text-[11px] text-slate-500 hover:text-slate-400"
             >
               <LiveDots />
-              <span className="min-w-0 flex-1 truncate">{preview}</span>
+              <span key={preview} className="chat-fade-in min-w-0 flex-1 truncate">
+                {preview}
+              </span>
             </button>
           ) : (
             <div className="flex items-center gap-2 text-[11px] text-slate-500">
               <LiveDots />
-              <span className="min-w-0 flex-1 truncate">{preview}</span>
+              <span key={preview} className="chat-fade-in min-w-0 flex-1 truncate">
+                {preview}
+              </span>
             </div>
           ))}
         {text.length > 0 && (
           <div className={preview ? "mt-2" : undefined}>
-            {/* Streaming: texto leve (sem parse); Markdown completo na mensagem
-                persistida quando o chat.done chega. */}
+            {/* Markdown com parse throttled (~100 ms) durante o reveal; o
+                completo renderiza na mensagem persistida do chat.done. */}
             <MarkdownContent text={text} streaming />
           </div>
         )}
-        {peekOpen && peekable && (
+        <CollapsePanel open={peekShown}>
           <div className="mt-2 space-y-1 border-t border-slate-700/60 pt-2">
             {reasoningText.length > 0 && (
               <p className="whitespace-pre-wrap break-words text-[11px] italic leading-relaxed text-slate-400">
@@ -282,7 +322,7 @@ export function ChatStreamingBubble({
             )}
             <ChatActivityPanel activities={activities} live defaultOpen />
           </div>
-        )}
+        </CollapsePanel>
       </div>
     </div>
   );

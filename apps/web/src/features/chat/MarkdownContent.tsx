@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { Check, Copy } from "lucide-react";
@@ -7,12 +7,53 @@ import { Check, Copy } from "lucide-react";
 // (o renderizador não executa HTML do markdown; sem vetor de XSS). Cobre listas,
 // tabelas (GFM), negrito/itálico, inline code, citações e blocos de código
 // destacados com botão de ícone copiar (feedback breve: ícone de check).
-// Streaming: durante o turno (chat.delta) o texto entra como texto leve
-// (whitespace-pre-wrap, sem parse); o Markdown completo renderiza no chat.done
-// (mensagem persistida re-renderiza com streaming=false) — sem throttle
-// necessário, cada delta só atualiza texto puro.
+// Streaming (Fase 5): o texto revelado suavemente (~60 fps pelo
+// useSmoothStream) é parseado como Markdown AQUI com throttle de ~100 ms
+// (leading + trailing) — a aba nunca trava re-parseando 60×/s; ao finalizar
+// (streaming=false) o parse completo renderiza na hora. O parse em si fica em
+// useMemo: só o valor throttled (≤10 Hz) recria a árvore do ReactMarkdown.
 // Fase 4 (UX arejado): respiro extra entre parágrafos/listas/tabelas/código
 // (my-2/my-3, leading-relaxed) para leitura confortável na bolha text-sm.
+
+// Janela do throttle de parse durante o streaming (~80–120 ms pedidos).
+const STREAM_PARSE_INTERVAL_MS = 100;
+
+// Throttle leading + trailing: o primeiro valor passa na hora; os seguintes
+// coalescem numa janela de `intervalMs` (o trailing sempre pega o MAIS
+// RECENTE — nada de último pedaço perdido quando o stream pausa).
+function useThrottledValue<T>(value: T, intervalMs: number): T {
+  const [throttled, setThrottled] = useState(value);
+  const lastRunRef = useRef(0);
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const valueRef = useRef(value);
+  valueRef.current = value;
+
+  useEffect(() => {
+    const now = Date.now();
+    const elapsed = now - lastRunRef.current;
+    if (elapsed >= intervalMs) {
+      lastRunRef.current = now;
+      setThrottled(value);
+      return;
+    }
+    // Trailing já agendado: ele vai publicar o valueRef mais novo.
+    if (timerRef.current !== null) return;
+    timerRef.current = setTimeout(() => {
+      timerRef.current = null;
+      lastRunRef.current = Date.now();
+      setThrottled(valueRef.current);
+    }, intervalMs - elapsed);
+  }, [value, intervalMs]);
+
+  useEffect(
+    () => () => {
+      if (timerRef.current !== null) clearTimeout(timerRef.current);
+    },
+    [],
+  );
+
+  return throttled;
+}
 
 // Cópia compartilhada (botão de código + menu "Copiar resposta" da bolha):
 // clipboard indisponível → false, nunca mentir com "Copiado".
@@ -167,16 +208,21 @@ export function MarkdownContent({
   text: string;
   streaming?: boolean;
 }) {
-  if (!text) return null;
-  if (streaming) {
-    // Texto leve durante o streaming: sem parse de Markdown a cada delta.
-    return <p className="whitespace-pre-wrap break-words leading-relaxed">{text}</p>;
-  }
-  return (
-    <div className="break-words leading-relaxed">
+  // Streaming: valor throttled (~100 ms) alimenta o parse; finalização
+  // (streaming=false) usa o texto COMPLETO na hora. O hook roda sempre
+  // (regra dos hooks); o bypass é só a escolha do `display`.
+  const throttled = useThrottledValue(text, STREAM_PARSE_INTERVAL_MS);
+  const display = streaming ? throttled : text;
+  // Memo no texto exibido: 60 fps de re-render do pai não recriam a árvore —
+  // só a atualização throttled (≤10 Hz) re-parseia.
+  const parsed = useMemo(
+    () => (
       <ReactMarkdown remarkPlugins={[remarkGfm]} components={COMPONENTS}>
-        {text}
+        {display}
       </ReactMarkdown>
-    </div>
+    ),
+    [display],
   );
+  if (!display) return null;
+  return <div className="break-words leading-relaxed">{parsed}</div>;
 }

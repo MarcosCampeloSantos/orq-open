@@ -13,6 +13,11 @@ import { copyTextToClipboard } from "./MarkdownContent";
 // Sem raciocínio nem ações, o menu mostra só "Copiar resposta".
 // Fecha no clique fora ou no Esc; ancorado pela borda DIREITA do botão
 // (abre para a esquerda) para nunca cortar fora do drawer.
+// Fase 5: botão discreto (opacity-60 -> 100 em hover/focus/aberto), dropdown
+// com fade+scale (chat-pop) e Esc em CAMADAS — o listener do menu roda em
+// capture com stopImmediatePropagation: com o menu aberto o Esc fecha SÓ o
+// menu (o drawer, em fase de bolha, nem vê o evento); com o menu fechado o
+// Esc segue para o drawer (fecha o painel).
 
 export function MessageActionsMenu({
   message,
@@ -41,13 +46,16 @@ export function MessageActionsMenu({
       }
     }
     function handleKeyDown(event: KeyboardEvent) {
-      if (event.key === "Escape") setOpen(false);
+      if (event.key !== "Escape") return;
+      // Esc em camadas: consome o evento AQUI (capture) — o drawer não fecha.
+      event.stopImmediatePropagation();
+      setOpen(false);
     }
     document.addEventListener("mousedown", handlePointerDown);
-    document.addEventListener("keydown", handleKeyDown);
+    document.addEventListener("keydown", handleKeyDown, true);
     return () => {
       document.removeEventListener("mousedown", handlePointerDown);
-      document.removeEventListener("keydown", handleKeyDown);
+      document.removeEventListener("keydown", handleKeyDown, true);
     };
   }, [open]);
 
@@ -65,14 +73,16 @@ export function MessageActionsMenu({
         aria-label="Opções da resposta"
         aria-haspopup="menu"
         aria-expanded={open}
-        className="rounded-full border border-slate-700 bg-slate-800 p-1 text-slate-400 shadow-sm hover:bg-slate-700 hover:text-slate-200"
+        className={`rounded-full border border-slate-700/60 bg-slate-800/80 p-1 text-slate-400 shadow-sm transition-opacity hover:bg-slate-700 hover:text-slate-200 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-slate-500 ${
+          open ? "opacity-100" : "opacity-60 hover:opacity-100"
+        }`}
       >
         <Ellipsis className="h-3.5 w-3.5" aria-hidden />
       </button>
       {open && (
         <div
           role="menu"
-          className="absolute right-0 top-[calc(100%+6px)] z-20 w-44 rounded-lg border border-slate-700 bg-slate-800 py-1 shadow-xl"
+          className="chat-pop absolute right-0 top-[calc(100%+6px)] z-20 w-44 rounded-lg border border-slate-700 bg-slate-800 py-1 shadow-xl"
         >
           {reasoning.length > 0 && (
             <MenuItem

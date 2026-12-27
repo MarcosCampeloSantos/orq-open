@@ -6,9 +6,7 @@ import {
   MessageSquare,
   MessageSquarePlus,
   Minimize2,
-  Send,
   Settings,
-  Square,
   X,
 } from "lucide-react";
 import type { AgentConfig, ChatMessage, SubagentInfo } from "@orq-open/shared";
@@ -18,8 +16,11 @@ import { AgentConfigForm } from "../../components/AgentConfigForm";
 import { AGENT_STATE_LABELS, AGENT_STATE_TONES } from "../../components/agentState";
 import { Alert, Badge } from "../../components/ui";
 import { AgentStatusBanner } from "./AgentStatusBanner";
+import { ChatComposer } from "./ChatComposer";
 import { ChatMessageBubble, ChatStreamingBubble, formatTokenCount } from "./ChatMessageBubble";
+import { EmptyState } from "./EmptyState";
 import { SubagentsPanel } from "./SubagentsPanel";
+import { usePrefersReducedMotion, useSmoothStream } from "./useSmoothStream";
 
 // Drawer de chat direto 2D por agente — ponto de comunicação E configuração do
 // escritório (a aba Agentes foi removida; tudo vive aqui):
@@ -67,6 +68,29 @@ import { SubagentsPanel } from "./SubagentsPanel";
 // - pensamento/atividades não ocupam mais espaço por padrão: menu ⋯
 //   (MessageActionsMenu.tsx) abre peek inline controlado por useState;
 // - linha de status ao vivo única durante a geração (reasoningPreview.ts).
+// Fase 5 (polimento final, 2026-12-26):
+// - escrita suave do streaming (useSmoothStream.ts): reveal contínuo ~60 fps
+//   com velocidade adaptativa; no chat.done drena o restante (~200 ms) antes
+//   da mensagem persistida assumir (a "cauda" fica no lugar dela — sem
+//   flicker/salto); Parar (abortedRef) e prefers-reduced-motion cortam na
+//   hora; Markdown do texto revelado é parseado com throttle (~100 ms,
+//   MarkdownContent.tsx) — a aba nunca re-parseia a 60 fps;
+// - cards de largura fixa (ChatMessageBubble): assistente w-full, usuário
+//   compacto; expandir Ver raciocínio/Ver ações só cresce em altura (painel
+//   chat-collapse grid 0fr->1fr, sem teto/scroll interno);
+// - composer integrado (ChatComposer.tsx): caixa única rounded-2xl com
+//   textarea auto-resize + botão circular Enviar/Parar dentro, no canto
+//   inferior direito;
+// - animações (index.css): abertura/fechamento do drawer (fade no backdrop +
+//   slide horizontal), fade+scale no menu ⋯, fade+translateY na entrada de
+//   mensagens, fade na mini frase ao vivo + reticências animadas; TODAS
+//   desligadas em prefers-reduced-motion (regra guarda-chuva + hook);
+// - Esc em camadas: menu ⋯ aberto -> fecha só o menu (capture +
+//   stopImmediatePropagation em MessageActionsMenu); senão fecha o drawer;
+// - barra de contexto virou linha fina (2 px) colada na borda inferior do
+//   header + número compacto "42k / 131k" com tooltip na linha do título;
+// - estado vazio acolhedor (EmptyState.tsx): nome/cargo do agente + 3 chips
+//   que apenas preenchem o input.
 
 // Merge histórico × mensagem otimista: a ordem do servidor manda; mensagens
 // locais ainda ausentes do snapshot (POST 201 chegou antes de um loadHistory
@@ -138,7 +162,88 @@ export function AgentChatDrawer({ agentId, onClose }: { agentId: string; onClose
   });
   const [retryPending, setRetryPending] = useState(false);
   const [showJump, setShowJump] = useState(false);
+  // Fase 5 — animação de abertura/fechamento do drawer: `entered` dispara o
+  // slide/fade no primeiro frame montado; `closing` inverte a transição e o
+  // timer chama o onClose real só depois dela (reduced motion: fecha na hora).
+  const [entered, setEntered] = useState(false);
+  const [closing, setClosing] = useState(false);
+  const closingRef = useRef(false);
+  const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const reducedMotion = usePrefersReducedMotion();
+  // Fase 5 — cauda do streaming: texto final capturado no chat.done; a bolha
+  // fica montada por mais ~200 ms drenando o reveal (useSmoothStream) no
+  // MESMO lugar da mensagem persistida (que fica suprimida nesse ínterim) —
+  // a troca não pisca nem salta. `cut`: Parar pediu interrupção -> mostra
+  // tudo na hora, sem dreno animado. A cauda só sai quando o dreno CONCLUI E o
+  // loadHistory do done JÁ CHEGOU (tailDrainedRef + historyReadyRef): senão a
+  // resposta some até o reload resolver.
+  const [tail, setTail] = useState<{ text: string; cut: boolean } | null>(null);
+  const abortedRef = useRef(false);
+  const tailDrainedRef = useRef(false);
+  const historyReadyRef = useRef(true);
+  const [prevDoneSeq, setPrevDoneSeq] = useState(doneSeq);
+  // Contagem de mensagens no instante do done: a supressão da última
+  // assistant só vale quando o loadHistory trouxer mensagem NOVA (evita
+  // esconder a última resposta da sessão anterior enquanto o reload pende).
+  const doneBaselineRef = useRef(0);
   const scrollRef = useRef<HTMLDivElement | null>(null);
+
+  // Fase 5 — sync do chat.done DURANTE o render (padrão "adjusting state when
+  // props change" do React): captura o texto final da cauda ANTES do commit —
+  // num effect, a bolha de streaming desmontaria por um frame (running=false)
+  // e remontaria com a cauda -> flicker. O setState aqui faz o React
+  // re-renderizar na hora, sem paint no meio.
+  if (doneSeq !== prevDoneSeq) {
+    setPrevDoneSeq(doneSeq);
+    const finalText = stream?.text ?? "";
+    doneBaselineRef.current = messages.length;
+    tailDrainedRef.current = false;
+    historyReadyRef.current = false;
+    setTail(finalText ? { text: finalText, cut: abortedRef.current } : null);
+    abortedRef.current = false;
+  }
+
+  // Derivados do turno/stream (os efeitos e o JSX abaixo dependem deles).
+  const state = agent?.state ?? "idle";
+  const running = stream?.running ?? false;
+  // Total acumulado do chat (soma dos tokens_total das mensagens assistant).
+  const totalTokens = messages.reduce((sum, m) => sum + (m.tokensTotal ?? 0), 0);
+  // Percentual da barra de contexto (pode passar de 100: o render limita).
+  const contextPct = context?.limit ? (context.usedTokens / context.limit) * 100 : 0;
+
+  // Fase 5 — escrita suave (useSmoothStream): o alvo é o texto bruto do
+  // stream no turno ativo (perseguição ~60 fps) ou a cauda capturada no
+  // chat.done (dreno ~200 ms). Parar (cut) e prefers-reduced-motion cortam
+  // na hora. O reveal alimenta a bolha de streaming E o auto-scroll
+  // inteligente (a viewport segue a digitação, não o backlog bruto).
+  const tailVisible = tail !== null && !running;
+  const revealTarget = tailVisible ? tail.text : (stream?.text ?? "");
+  const revealedText = useSmoothStream(revealTarget, {
+    active: running,
+    cut: tail?.cut ?? false,
+    onDrained: handleDrained,
+  });
+
+  // Fase 5 — cauda × histórico: com a bolha de cauda montada, a última
+  // assistant persistida fica SUPRIMIDA — e só quando o reload do done já a
+  // trouxe (mensagens.length > baseline no instante do done). A troca
+  // streaming -> persistida acontece no MESMO lugar: sem flicker/duplicata.
+  const lastMessage = messages[messages.length - 1];
+  const suppressLastAssistant =
+    tailVisible &&
+    messages.length > doneBaselineRef.current &&
+    lastMessage?.role === "assistant";
+  const visibleMessages = suppressLastAssistant ? messages.slice(0, -1) : messages;
+
+  // Dreno concluído: marca e só desmonta a cauda se o histórico já chegou.
+  function handleDrained() {
+    tailDrainedRef.current = true;
+    tryDropTail();
+  }
+
+  function tryDropTail() {
+    if (tailDrainedRef.current && historyReadyRef.current) setTail(null);
+  }
   // Auto-scroll inteligente: o usuário está perto do fundo? (ref: eventos de
   // scroll não precisam re-renderizar; showJump é só o botão visível).
   const atBottomRef = useRef(true);
@@ -196,17 +301,27 @@ export function AgentChatDrawer({ agentId, onClose }: { agentId: string; onClose
     setContext(null); // ... nem a barra de contexto do agente anterior
     atBottomRef.current = true; // ... e recomeça ancorado no fundo
     setShowJump(false);
+    setTail(null); // Fase 5: cauda de streaming não migra entre agentes
+    abortedRef.current = false;
+    tailDrainedRef.current = false;
+    historyReadyRef.current = true;
     void loadHistory();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [agentId]);
 
   // chat.done increments the seq: recarrega o histórico persistido (a resposta
   // assistant já foi gravada no servidor) e limpa o buffer de streaming.
+  // Fase 5: o loadHistory também libera a cauda do dreno (historyReadyRef) —
+  // a bolha de cauda só desmonta com dreno concluído E histórico em mãos.
   const lastSeq = useRef(doneSeq);
   useEffect(() => {
     if (doneSeq === lastSeq.current) return;
     lastSeq.current = doneSeq;
-    void loadHistory().then(() => clearChatStream(agentId));
+    void loadHistory().then(() => {
+      historyReadyRef.current = true;
+      tryDropTail();
+      clearChatStream(agentId);
+    });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [doneSeq]);
 
@@ -215,8 +330,11 @@ export function AgentChatDrawer({ agentId, onClose }: { agentId: string; onClose
   // puxam a viewport; o botão "Ir para o final" volta a ativá-lo.
   useEffect(() => {
     if (atBottomRef.current) scrollToBottom();
+    // Fase 5: a viewport segue o texto REVELADO (useSmoothStream ~60 fps),
+    // não o backlog bruto do stream — senão rolaria para um fundo que ainda
+    // não foi pintado.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [messages, stream?.text, stream?.reasoning, stream?.running]);
+  }, [messages, revealedText, stream?.reasoning, stream?.running]);
 
   function handleScroll() {
     const el = scrollRef.current;
@@ -264,6 +382,55 @@ export function AgentChatDrawer({ agentId, onClose }: { agentId: string; onClose
     if (atBottomRef.current) requestAnimationFrame(() => scrollToBottom());
   }
 
+  // Fase 5 — abrir/fechar com animação: o primeiro par de frames monta o
+  // estado inicial (drawer fora da viewport, opacidade 0) e `entered`
+  // dispara a transição de entrada (fade no backdrop + slide horizontal).
+  // Fechar inverte (`closing`) e o timer chama o onClose real só depois da
+  // transição; prefers-reduced-motion fecha na hora (a regra guarda-chuva do
+  // index.css também zera as transições).
+  useEffect(() => {
+    let inner = 0;
+    const outer = requestAnimationFrame(() => {
+      inner = requestAnimationFrame(() => setEntered(true));
+    });
+    return () => {
+      cancelAnimationFrame(outer);
+      if (inner !== 0) cancelAnimationFrame(inner);
+    };
+  }, []);
+
+  function requestClose() {
+    if (closingRef.current) return; // já fechando: ignora cliques repetidos
+    closingRef.current = true;
+    if (reducedMotion) {
+      onClose();
+      return;
+    }
+    setClosing(true);
+    closeTimerRef.current = setTimeout(() => onClose(), 200);
+  }
+
+  // Esc em CAMADAS: o menu ⋯ (MessageActionsMenu) tem listener em CAPTURE
+  // com stopImmediatePropagation — com o menu aberto o evento para nele (só o
+  // menu fecha). Este listener é da fase de bolha: só o recebe com o menu
+  // fechado -> fecha o drawer.
+  useEffect(() => {
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") requestClose();
+    }
+    document.addEventListener("keydown", handleKeyDown);
+    return () => document.removeEventListener("keydown", handleKeyDown);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [onClose, reducedMotion]);
+
+  // Unmount: cancela o timer de fechamento pendente.
+  useEffect(
+    () => () => {
+      if (closeTimerRef.current !== null) clearTimeout(closeTimerRef.current);
+    },
+    [],
+  );
+
   // Subagentes ao vivo: o agent.state chega quando a contagem/mensagem da
   // espera 'subagent' muda (gatilho do servidor — o tracker parentID roda no
   // scheduler). Recarrega a rota de chat para renovar a lista recolhível —
@@ -306,6 +473,11 @@ export function AgentChatDrawer({ agentId, onClose }: { agentId: string; onClose
       current.some((m) => m.id === result.message.id) ? current : [...current, result.message],
     );
     resetChatStream(agentId);
+    // Fase 5: turno novo descarta a cauda pendente do turno anterior — sem
+    // isso a bolha velha voltaria a aparecer entre o envio e o primeiro delta.
+    setTail(null);
+    tailDrainedRef.current = false;
+    historyReadyRef.current = true;
   }
 
   async function send() {
@@ -343,10 +515,14 @@ export function AgentChatDrawer({ agentId, onClose }: { agentId: string; onClose
   }
 
   async function abort() {
+    // Fase 5: marca o corte ANTES do POST — o chat.done que segue captura
+    // cut=true e revela o texto restante na hora (sem dreno animado).
+    abortedRef.current = true;
     setError(null);
     try {
       await postJson(`/api/agents/${agentId}/abort`);
     } catch (err) {
+      abortedRef.current = false; // abort falhou: o turno segue, sem corte
       setError(err instanceof Error ? err.message : String(err));
     }
   }
@@ -382,28 +558,28 @@ export function AgentChatDrawer({ agentId, onClose }: { agentId: string; onClose
     }
   }
 
-  const state = agent?.state ?? "idle";
-  const running = stream?.running ?? false;
-  // Total acumulado do chat (soma dos tokens_total das mensagens assistant).
-  const totalTokens = messages.reduce((sum, m) => sum + (m.tokensTotal ?? 0), 0);
-  // Percentual da barra de contexto (pode passar de 100: o render limita).
-  const contextPct = context?.limit ? (context.usedTokens / context.limit) * 100 : 0;
+  // Fase 5: shown controla a transição de entrada/saída do drawer + backdrop.
+  const shown = entered && !closing;
 
   return (
-    <div className="fixed inset-0 z-40 flex justify-end">
+    // overflow-hidden no container fixo: durante o slide de entrada o drawer
+    // sai da viewport pela direita sem provocar scroll horizontal no body.
+    <div className="fixed inset-0 z-40 flex justify-end overflow-hidden">
       <button
         type="button"
         aria-label="fechar chat"
-        className="flex-1 bg-black/50"
-        onClick={onClose}
+        className={`flex-1 bg-black/50 transition-opacity duration-200 ${
+          shown ? "opacity-100" : "opacity-0"
+        }`}
+        onClick={requestClose}
       />
       <aside
-        className={`flex h-full w-full flex-col border-l border-slate-700 bg-slate-900 shadow-2xl transition-[max-width] duration-200 ${
+        className={`flex h-full w-full flex-col border-l border-slate-700 bg-slate-900 shadow-2xl transition-[max-width,transform,opacity] duration-200 ease-out ${
           wide ? "max-w-2xl" : "max-w-md"
-        }`}
+        } ${shown ? "translate-x-0 opacity-100" : "translate-x-full opacity-0"}`}
       >
         {/* Header */}
-        <div className="border-b border-slate-800 px-5 py-4">
+        <div className="relative border-b border-slate-800 px-5 py-4">
           <div className="flex items-center justify-between gap-2">
             <div className="min-w-0">
               <div className="flex items-center gap-2">
@@ -411,6 +587,18 @@ export function AgentChatDrawer({ agentId, onClose }: { agentId: string; onClose
                 <Badge tone={AGENT_STATE_TONES[state] ?? "neutral"} dot>
                   {AGENT_STATE_LABELS[state] ?? state}
                 </Badge>
+                {/* Fase 5: número compacto do contexto na linha do título
+                    (tooltip explica; a barra fina foi para a borda inferior
+                    do header). */}
+                {context?.limit ? (
+                  <span
+                    className="shrink-0 rounded-full border border-slate-700/60 bg-slate-800/60 px-1.5 py-0.5 text-[10px] tabular-nums text-slate-400"
+                    title={`contexto da sessão atual: ${formatContextTokens(context.usedTokens)} de ${formatContextTokens(context.limit)} tokens`}
+                  >
+                    {formatContextTokens(context.usedTokens)} /{" "}
+                    {formatContextTokens(context.limit)}
+                  </span>
+                ) : null}
               </div>
               <p className="truncate text-[11px] text-slate-500">
                 {agent?.roleTitle ?? ""}
@@ -464,7 +652,7 @@ export function AgentChatDrawer({ agentId, onClose }: { agentId: string; onClose
               )}
               <button
                 type="button"
-                onClick={onClose}
+                onClick={requestClose}
                 title="fechar"
                 aria-label="fechar"
                 className="rounded-md border border-slate-700 px-2 py-1.5 text-xs text-slate-400 hover:bg-slate-800"
@@ -473,25 +661,22 @@ export function AgentChatDrawer({ agentId, onClose }: { agentId: string; onClose
               </button>
             </div>
           </div>
-          {/* Barra de uso de contexto (Fase 3): tokens da sessão atual vs
-              limite do modelo. Omitida sem limite cadastrado; destaque âmbar
-              a partir de ~75% e rose a partir de ~90%. */}
+          {/* Barra de uso de contexto (Fase 3 -> Fase 5): linha fina 2 px
+              colada na borda inferior do header + número compacto no título
+              (tooltip). Omitida sem limite cadastrado; destaque âmbar a
+              partir de ~75% e rose a partir de ~90%. */}
           {context?.limit ? (
-            <div
-              className="mt-2.5 flex items-center gap-2"
-              title={`contexto da sessão atual: ${formatContextTokens(context.usedTokens)} de ${formatContextTokens(context.limit)} tokens`}
-            >
-              <div className="h-1 min-w-0 flex-1 overflow-hidden rounded-full bg-slate-800">
-                <div
-                  className={`h-full rounded-full transition-[width] ${
-                    contextPct >= 90 ? "bg-rose-400" : contextPct >= 75 ? "bg-amber-400" : "bg-indigo-400"
-                  }`}
-                  style={{ width: `${Math.min(100, contextPct)}%` }}
-                />
-              </div>
-              <span className="shrink-0 text-[10px] tabular-nums text-slate-500">
-                {formatContextTokens(context.usedTokens)} / {formatContextTokens(context.limit)}
-              </span>
+            <div className="absolute inset-x-0 bottom-0 h-0.5 bg-slate-800" aria-hidden>
+              <div
+                className={`h-full transition-[width] duration-300 ${
+                  contextPct >= 90
+                    ? "bg-rose-400"
+                    : contextPct >= 75
+                      ? "bg-amber-400"
+                      : "bg-indigo-400"
+                }`}
+                style={{ width: `${Math.min(100, contextPct)}%` }}
+              />
             </div>
           ) : null}
         </div>
@@ -534,16 +719,21 @@ export function AgentChatDrawer({ agentId, onClose }: { agentId: string; onClose
                 className="h-full space-y-5 overflow-y-auto px-5 py-4"
               >
                 {loading && <p className="text-xs text-slate-500">carregando histórico…</p>}
-                {!loading && messages.length === 0 && !running && (
-                  <p className="text-xs text-slate-500">
-                    Sem mensagens. Diga algo para {agent?.name ?? "o agente"} — a conversa fica
-                    persistida.
-                  </p>
+                {/* Fase 5: estado vazio acolhedor (nome/cargo + chips que
+                    preenchem o input; o envio continua sendo do usuário). */}
+                {!loading && messages.length === 0 && !running && tail === null && (
+                  <EmptyState
+                    name={agent?.name ?? agentId}
+                    role={agent?.roleTitle}
+                    onPick={(text) => setInput(text)}
+                  />
                 )}
 
                 {/* role 'system' = divisor de sessão/compactação (régua
-                    centralizada, nunca bolha); demais vão para a bolha. */}
-                {messages.map((message) =>
+                    centralizada, nunca bolha); demais vão para a bolha.
+                    Fase 5: visibleMessages suprime a última assistant
+                    enquanto a bolha de cauda drena no lugar dela. */}
+                {visibleMessages.map((message) =>
                   message.role === "system" ? (
                     <ChatSessionDivider key={message.id} content={message.content} />
                   ) : (
@@ -556,10 +746,13 @@ export function AgentChatDrawer({ agentId, onClose }: { agentId: string; onClose
                   ),
                 )}
 
-                {/* Bolha de streaming (resposta em andamento + atividades ao vivo) */}
-                {running && (
+                {/* Bolha de streaming/cauda: o texto JÁ REVELADO suavemente
+                    (useSmoothStream) cobre o turno ativo (perseguição) e a
+                    cauda do chat.done (dreno ~200 ms no lugar da mensagem
+                    persistida — suprimida nesse ínterim). */}
+                {(running || tailVisible) && (
                   <ChatStreamingBubble
-                    text={stream?.text ?? ""}
+                    text={revealedText}
                     reasoning={stream?.reasoning ?? ""}
                     activities={stream?.activities ?? []}
                   />
@@ -584,53 +777,23 @@ export function AgentChatDrawer({ agentId, onClose }: { agentId: string; onClose
                 {error}
               </Alert>
             )}
-            <div className="border-t border-slate-800 p-4">
+            {/* px-5 = MESMO respiro horizontal da lista de mensagens (as
+                bolhas e a caixa do composer ficam alinhadas nas bordas). */}
+            <div className="border-t border-slate-800 px-5 py-4">
               {/* Card compacto: subagentes do turno atual (recolhível) */}
               <SubagentsPanel subagents={subagents} />
-              <div className="flex items-end gap-2">
-                <textarea
-                  value={input}
-                  onChange={(event) => setInput(event.target.value)}
-                  onKeyDown={(event) => {
-                    if (event.key === "Enter" && !event.shiftKey) {
-                      event.preventDefault();
-                      void send();
-                    }
-                  }}
-                  rows={2}
-                  disabled={notRunnable}
-                  placeholder={
-                    notRunnable ? "agente indisponível" : "mensagem (Enter envia, Shift+Enter quebra linha)"
-                  }
-                  className="flex-1 resize-none rounded-md border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-sm text-slate-100 disabled:opacity-50"
-                />
-                {running ? (
-                  <button
-                    type="button"
-                    onClick={abort}
-                    title="parar o turno em andamento"
-                    aria-label="Parar"
-                    className="rounded-md border border-rose-400/25 bg-rose-400/10 px-3.5 py-2.5 text-rose-300/90 hover:bg-rose-400/15"
-                  >
-                    <Square className="h-3.5 w-3.5 fill-current" aria-hidden />
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={send}
-                    disabled={sending || notRunnable || input.trim() === ""}
-                    title="enviar mensagem"
-                    aria-label="Enviar"
-                    className="rounded-md bg-indigo-500 px-3.5 py-2.5 text-white hover:bg-indigo-400 disabled:opacity-50"
-                  >
-                    {sending ? (
-                      <LoaderCircle className="h-4 w-4 animate-spin" aria-hidden />
-                    ) : (
-                      <Send className="h-4 w-4" aria-hidden />
-                    )}
-                  </button>
-                )}
-              </div>
+              {/* Fase 5: composer integrado — caixa única rounded-2xl com
+                  textarea auto-resize + botão circular Enviar/Parar dentro
+                  (canto inferior direito). Enter envia; Shift+Enter quebra. */}
+              <ChatComposer
+                value={input}
+                onChange={setInput}
+                onSend={() => void send()}
+                onAbort={() => void abort()}
+                running={running}
+                sending={sending}
+                disabled={notRunnable}
+              />
             </div>
           </>
         )}

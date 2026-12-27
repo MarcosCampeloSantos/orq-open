@@ -32,3 +32,101 @@ body {
 [data-sonner-toast][data-type="info"] [data-icon] {
   color: #38bdf8; /* sky-400 */
 }
+
+/* ===== Chat: animações (Fase 5) ===== */
+/* Todas as keyframes/transições abaixo são neutralizadas pelo bloco
+   prefers-reduced-motion no fim do arquivo (+ o hook useSmoothStream corta a
+   escrita suave e o drawer fecha sem timer no mesmo modo). */
+
+/* Entrada de mensagem nova: fade + leve translateY. */
+@keyframes chat-msg-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+.chat-msg-in {
+  animation: chat-msg-in 220ms ease-out both;
+}
+
+/* Menu ⋯: fade + scale sutil ao abrir (origem no canto superior direito). */
+@keyframes chat-pop {
+  from {
+    opacity: 0;
+    transform: translateY(-3px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+.chat-pop {
+  animation: chat-pop 140ms ease-out both;
+  transform-origin: top right;
+}
+
+/* Mini frase ao vivo: fade curto quando o texto muda (remount via key). */
+@keyframes chat-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+.chat-fade-in {
+  animation: chat-fade-in 180ms ease-out both;
+}
+
+/* Reticências da linha ao vivo: pulso suave em cascata (delay por inline
+   style); em motion-reduce o bloco final congela os pontos visíveis. */
+@keyframes chat-dot {
+  0%,
+  60%,
+  100% {
+    opacity: 0.25;
+  }
+  30% {
+    opacity: 1;
+  }
+}
+.chat-dot {
+  animation: chat-dot 1.2s ease-in-out infinite;
+}
+
+/* Painel inline (Ver raciocínio / Ver ações): expansão/colapso via
+   grid-template-rows 0fr -> 1fr + opacity; o conteúdo cresce em altura sem
+   teto (sem scroll interno) e a LARGURA do card nunca muda. */
+.chat-collapse {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition:
+    grid-template-rows 220ms ease,
+    opacity 180ms ease;
+}
+.chat-collapse-open {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+.chat-collapse > * {
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* Movimento reduzido: desliga animações e transições de uma vez (regra
+   guarda-chuva — cobre Tailwind, keyframes próprias e scroll suave). */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
