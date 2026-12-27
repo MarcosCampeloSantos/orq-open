@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useId, useState } from "react";
 import { BadgeCheck, Check, HelpCircle, ShieldAlert, X } from "lucide-react";
 import type {
   ApprovalRequest,
@@ -22,8 +22,63 @@ import { Badge, Spinner } from "../../components/ui";
 //   resolved e o card some sozinho.
 // - Linguagem 100% humana: nenhum termo interno de infraestrutura.
 
+// Inputs de texto/número do formulário: altura, raio e focus ring uniformes
+// e sutis (indigo só no foco — nunca como borda permanente).
 const INPUT_CLASS =
-  "w-full rounded-md border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-100 placeholder:text-slate-500 focus:border-indigo-400/50 focus:outline-none disabled:opacity-50";
+  "w-full rounded-md border border-slate-800 bg-slate-950/60 px-2.5 py-2 text-xs leading-5 text-slate-200 placeholder:text-slate-500 transition-colors focus:border-indigo-400/60 focus:ring-2 focus:ring-indigo-400/25 focus:outline-none disabled:opacity-50";
+
+// Linha de lista vertical (single-select e boolean): radio nativo à esquerda
+// (setas navegam o grupo), label + descrição empilhados, alvo de clique >= 32px.
+// Neutro slate por padrão; indigo aparece apenas no estado selecionado/foco.
+// O `name` agrupa os radios de UM campo (useId evita colisão entre cards).
+function RadioOptionRow({
+  name,
+  checked,
+  label,
+  description,
+  disabled,
+  onSelect,
+}: {
+  name: string;
+  checked: boolean;
+  label: string;
+  description?: string;
+  disabled?: boolean;
+  onSelect: () => void;
+}) {
+  return (
+    <label
+      className={`flex min-h-8 w-full cursor-pointer items-center gap-2.5 rounded-md border px-2.5 py-1.5 transition-colors ${
+        checked
+          ? "border-slate-700 bg-indigo-500/10"
+          : "border-slate-800 bg-slate-950/40 hover:bg-slate-800/50"
+      } ${disabled ? "cursor-not-allowed opacity-50" : ""}`}
+    >
+      <span className="relative flex h-3.5 w-3.5 shrink-0 items-center justify-center">
+        <input
+          type="radio"
+          name={name}
+          checked={checked}
+          disabled={disabled}
+          onChange={onSelect}
+          className="peer absolute inset-0 m-0 h-full w-full cursor-pointer appearance-none rounded-full border border-slate-600 bg-slate-950 transition-colors checked:border-indigo-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400/50 disabled:cursor-not-allowed"
+        />
+        <span
+          aria-hidden
+          className="pointer-events-none relative h-1.5 w-1.5 rounded-full bg-indigo-400 opacity-0 transition-opacity peer-checked:opacity-100"
+        />
+      </span>
+      <span className="min-w-0 flex-1">
+        <span className={`block text-xs leading-5 ${checked ? "text-slate-100" : "text-slate-300"}`}>
+          {label}
+        </span>
+        {description && (
+          <span className="mt-0.5 block text-[11px] leading-snug text-slate-500">{description}</span>
+        )}
+      </span>
+    </label>
+  );
+}
 
 type PermissionDecision = "once" | "always" | "reject";
 
@@ -408,30 +463,25 @@ function StringOptionsInput({
   const selected = typeof value === "string" ? value : "";
   const [customText, setCustomText] = useState("");
   const customEnabled = field.custom === true;
+  const radioName = useId();
 
   return (
     <div className="space-y-1.5">
-      <div className="flex flex-wrap gap-1.5">
+      <div role="radiogroup" aria-label={field.title || field.key} className="space-y-1.5">
         {options.map((option) => {
           const active = selected === option.value && customText.trim() === "";
           return (
-            <button
+            <RadioOptionRow
               key={option.value}
-              type="button"
-              onClick={() => {
+              name={radioName}
+              checked={active}
+              label={option.label || option.value}
+              description={option.description}
+              onSelect={() => {
                 setCustomText("");
                 onChange(option.value);
               }}
-              title={option.description}
-              aria-pressed={active}
-              className={`rounded-md border px-2.5 py-1 text-[11px] transition-colors ${
-                active
-                  ? "border-indigo-400/50 bg-indigo-400/15 text-indigo-200"
-                  : "border-slate-700 text-slate-400 hover:bg-slate-800 hover:text-slate-200"
-              }`}
-            >
-              {option.label || option.value}
-            </button>
+            />
           );
         })}
       </div>
@@ -486,29 +536,40 @@ function MultiselectInput({
 
   return (
     <div className="space-y-1.5">
-      <div className="space-y-1">
+      <div role="group" aria-label={field.title || field.key} className="space-y-1.5">
         {options.map((option) => {
           const checked = selected.includes(option.value);
+          const blocked = !checked && full;
           return (
             <label
               key={option.value}
-              className={`flex items-start gap-2 rounded-md border px-2 py-1.5 text-[11px] ${
+              className={`flex min-h-8 w-full cursor-pointer items-start gap-2.5 rounded-md border px-2.5 py-1.5 transition-colors ${
                 checked
-                  ? "border-indigo-400/40 bg-indigo-400/10 text-slate-200"
-                  : "border-slate-800 text-slate-400 hover:bg-slate-800/60"
-              } ${!checked && full ? "opacity-50" : ""}`}
+                  ? "border-slate-700 bg-indigo-500/10"
+                  : "border-slate-800 bg-slate-950/40 hover:bg-slate-800/50"
+              } ${blocked ? "cursor-not-allowed opacity-50" : ""}`}
             >
-              <input
-                type="checkbox"
-                checked={checked}
-                disabled={!checked && full}
-                onChange={() => toggle(option.value)}
-                className="mt-0.5 h-3 w-3 shrink-0 accent-indigo-500"
-              />
-              <span className="min-w-0">
-                <span className="block">{option.label || option.value}</span>
+              <span className="relative mt-px flex h-3.5 w-3.5 shrink-0 items-center justify-center">
+                <input
+                  type="checkbox"
+                  checked={checked}
+                  disabled={blocked}
+                  onChange={() => toggle(option.value)}
+                  className="peer absolute inset-0 h-full w-full cursor-pointer appearance-none rounded-[4px] border border-slate-600 bg-slate-950 transition-colors checked:border-indigo-400 checked:bg-indigo-500/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400/50 disabled:cursor-not-allowed disabled:opacity-40"
+                />
+                <Check
+                  className="pointer-events-none relative h-2.5 w-2.5 text-indigo-200 opacity-0 peer-checked:opacity-100"
+                  aria-hidden
+                />
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className={`block text-xs leading-5 ${checked ? "text-slate-100" : "text-slate-300"}`}>
+                  {option.label || option.value}
+                </span>
                 {option.description && (
-                  <span className="block text-[10px] text-slate-500">{option.description}</span>
+                  <span className="mt-0.5 block text-[11px] leading-snug text-slate-500">
+                    {option.description}
+                  </span>
                 )}
               </span>
             </label>
@@ -534,7 +595,7 @@ function MultiselectInput({
             type="button"
             onClick={addCustom}
             disabled={full || customText.trim() === ""}
-            className="shrink-0 rounded-md border border-slate-700 px-2.5 py-1.5 text-[11px] text-slate-300 hover:bg-slate-800 disabled:opacity-50"
+            className="shrink-0 rounded-md border border-slate-800 px-2.5 py-2 text-xs text-slate-300 transition-colors hover:bg-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400/50 disabled:opacity-50"
           >
             Adicionar
           </button>
@@ -545,38 +606,30 @@ function MultiselectInput({
 }
 
 function BooleanInput({
+  label,
   value,
   onChange,
 }: {
+  label?: string;
   value: FormValue | undefined;
   onChange: (value: FormValue | undefined) => void;
 }) {
+  const radioName = useId();
   const options = [
     { optionValue: true as FormValue, label: "Sim" },
     { optionValue: false as FormValue, label: "Não" },
   ];
   return (
-    <div className="flex gap-1.5">
-      {options.map(({ optionValue, label }) => {
-        const active = value === optionValue;
-        return (
-          <button
-            key={label}
-            type="button"
-            onClick={() => onChange(optionValue)}
-            aria-pressed={active}
-            className={`rounded-md border px-3 py-1 text-[11px] transition-colors ${
-              active
-                ? optionValue
-                  ? "border-emerald-400/40 bg-emerald-400/15 text-emerald-200"
-                  : "border-slate-500 bg-slate-700/40 text-slate-100"
-                : "border-slate-700 text-slate-400 hover:bg-slate-800"
-            }`}
-          >
-            {label}
-          </button>
-        );
-      })}
+    <div role="radiogroup" aria-label={label} className="space-y-1.5">
+      {options.map(({ optionValue, label: optionLabel }) => (
+        <RadioOptionRow
+          key={optionLabel}
+          name={radioName}
+          checked={value === optionValue}
+          label={optionLabel}
+          onSelect={() => onChange(optionValue)}
+        />
+      ))}
     </div>
   );
 }
@@ -638,7 +691,7 @@ function FormFieldInput({
     case "multiselect":
       return <MultiselectInput field={field} value={value} onChange={onChange} />;
     case "boolean":
-      return <BooleanInput value={value} onChange={onChange} />;
+      return <BooleanInput label={field.title || field.key} value={value} onChange={onChange} />;
     case "number":
     case "integer":
       return (
@@ -690,10 +743,10 @@ export function QuestionFormCard({ form }: { form: QuestionForm }) {
   const hasSupported = visible.some((field) => !isUnsupportedType(field.type));
 
   return (
-    <div className="rounded-xl border border-indigo-400/25 bg-indigo-400/[0.05] p-3.5">
+    <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-3.5">
       <div className="flex items-center gap-2">
-        <HelpCircle className="h-4 w-4 shrink-0 text-indigo-300" aria-hidden />
-        <h4 className="min-w-0 flex-1 truncate text-xs font-semibold text-indigo-100">
+        <HelpCircle className="h-4 w-4 shrink-0 text-slate-400" aria-hidden />
+        <h4 className="min-w-0 flex-1 truncate text-xs font-semibold text-slate-200">
           {form.title}
         </h4>
         {form.fromSubagent && <Badge tone="cyan">subagente</Badge>}
@@ -704,10 +757,10 @@ export function QuestionFormCard({ form }: { form: QuestionForm }) {
           Nenhuma pergunta visível — responda no texto do chat ou cancele o turno.
         </p>
       ) : (
-        <div className="mt-2.5 space-y-3">
+        <div className="mt-3 space-y-3">
           {visible.map((field) => (
             <div key={field.key}>
-              <p className="text-[11px] font-medium text-slate-300">
+              <p className="text-xs font-medium leading-5 text-slate-300">
                 {field.title || field.key}
                 {field.required && (
                   <span className="ml-1 text-rose-300" title="obrigatório">
@@ -716,13 +769,13 @@ export function QuestionFormCard({ form }: { form: QuestionForm }) {
                 )}
               </p>
               {field.description && (
-                <p className="mt-0.5 text-[10px] leading-relaxed text-slate-500">
+                <p className="mt-0.5 text-[11px] leading-relaxed text-slate-500">
                   {field.description}
                 </p>
               )}
-              <div className="mt-1">
+              <div className="mt-1.5">
                 {isUnsupportedType(field.type) ? (
-                  <p className="rounded-md border border-slate-700 bg-slate-950/60 px-2 py-1.5 text-[11px] text-slate-400">
+                  <p className="rounded-md border border-slate-800 bg-slate-950/50 px-2.5 py-1.5 text-[11px] leading-relaxed text-slate-400">
                     Campo não suportado diretamente — responda no texto ou cancele o turno.
                   </p>
                 ) : (
@@ -744,7 +797,7 @@ export function QuestionFormCard({ form }: { form: QuestionForm }) {
             type="button"
             onClick={() => void submit()}
             disabled={submitting}
-            className="rounded-md bg-indigo-500 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-indigo-400 disabled:opacity-50"
+            className="min-h-8 rounded-md bg-indigo-500 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-indigo-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400/50 disabled:opacity-50"
           >
             {submitting ? (
               <span className="flex items-center gap-2">
