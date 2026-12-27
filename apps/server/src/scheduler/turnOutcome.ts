@@ -31,7 +31,10 @@ export type TurnTokens = {
 };
 
 export type TurnDetails = {
-  // Pensamento da última assistant do turno (partes content[{type:"reasoning"}]).
+  // Pensamento ACUMULADO de TODAS as assistant do turno (partes
+  // content[{type:"reasoning"}], ordem cronológica, steps separados por linha
+  // em branco — REASONING_STEP_SEPARATOR). Turno multistep: os pensamentos
+  // intermediários também ficam no histórico (não só o da resposta final).
   reasoning: string | null;
   // Tokens somados de TODAS as assistant do turno (multi-step: soma dos steps).
   tokens: TurnTokens | null;
@@ -97,16 +100,33 @@ export function resolveTurnOutcome(
 
 // Reasoning + tokens reais do turno (lógica pura, testada em
 // reasoningTokens.test.ts):
-// - reasoning: partes {type:"reasoning"} da ÚLTIMA assistant do turno (o
-//   pensamento que antecede a resposta final); sem parte -> null;
+// - reasoning: partes {type:"reasoning"} de TODAS as assistant do turno,
+//   acumuladas em ordem cronológica e separadas por linha em branco
+//   (turno multistep: pensamentos intermediários também ficam no histórico);
+//   steps sem parte de reasoning são pulados; nenhum -> null;
 // - tokens: soma dos `tokens` de TODAS as assistant do turno (turno com tool
 //   calls soma cada step); motor sem `tokens` -> null (nunca estimar).
+//
+// Separador entre steps: linha em branco ("\n\n") — múltiplas partes
+// reasoning de UMA mesma assistant continuam unidas por "\n" (regra original
+// do extractPartsText). Sem marcador artificial: o campo permanece texto puro
+// do modelo (a UI renderiza como está; o contrato é string|null).
+const REASONING_STEP_SEPARATOR = "\n\n";
+
 export function extractTurnDetails(messages: SidecarSessionMessage[]): TurnDetails {
   const ordered = [...messages].sort(byTime);
   const assistants = turnAssistants(ordered);
 
-  const last = assistants[assistants.length - 1];
-  const reasoning = extractPartsText(last, "reasoning");
+  // Acumula o reasoning de TODAS as assistants do turno em ordem cronológica
+  // (mesma janela de tokens/atividades — turnAssistants): steps sem parte de
+  // reasoning não criam gap vazio; todos vazios -> null (modelo sem
+  // raciocínio: semântica inalterada).
+  const steps: string[] = [];
+  for (const m of assistants) {
+    const step = extractPartsText(m, "reasoning");
+    if (step) steps.push(step);
+  }
+  const reasoning = steps.length > 0 ? steps.join(REASONING_STEP_SEPARATOR) : null;
 
   let input: number | null = null;
   let output: number | null = null;

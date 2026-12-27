@@ -94,8 +94,9 @@ test("assistant sem tokens: tokens null e reasoning intacto", () => {
 });
 
 // 4. Turno multistep (tool calls): tokens somam de TODAS as assistant do turno;
-// reasoning vem da ÚLTIMA (o pensamento da resposta final).
-test("multistep: tokens somam os steps e reasoning vem da última assistant", () => {
+// reasoning ACUMULA de todas as assistants em ordem cronológica (os pensamentos
+// intermediários não se perdem do histórico), separados por linha em branco.
+test("multistep: tokens somam os steps e reasoning acumula todos os steps", () => {
   const messages = [
     user("pesquise e responda", 1_000),
     msg("assistant", 1_100, {
@@ -116,7 +117,7 @@ test("multistep: tokens somam os steps e reasoning vem da última assistant", ()
     msg("idle", 1_300, { outcome: "succeeded" }),
   ];
   const details = extractTurnDetails(messages);
-  assert.equal(details.reasoning, "segundo passo");
+  assert.equal(details.reasoning, "primeiro passo\n\nsegundo passo");
   assert.deepEqual(details.tokens, {
     input: 300,
     output: 30,
@@ -126,24 +127,56 @@ test("multistep: tokens somam os steps e reasoning vem da última assistant", ()
   });
 });
 
+// 4b. Multistep com step intermediário SEM parte de reasoning: o step é pulado
+// (sem gap vazio na acumulação); só os steps com pensamento entram.
+test("multistep com passo sem reasoning: passo pulado na acumulação", () => {
+  const messages = [
+    user("três passos", 1_000),
+    msg("assistant", 1_100, {
+      content: [
+        { type: "reasoning", text: "passo 1" },
+        { type: "text", text: "a" },
+      ],
+    }),
+    msg("assistant", 1_200, {
+      content: [{ type: "text", text: "b" }], // step só de tool/text: sem reasoning
+    }),
+    msg("assistant", 1_300, {
+      content: [
+        { type: "reasoning", text: "passo 3" },
+        { type: "text", text: "c" },
+      ],
+    }),
+  ];
+  const details = extractTurnDetails(messages);
+  assert.equal(details.reasoning, "passo 1\n\npasso 3");
+});
+
 // 5. Mensagens fora de ordem (mais recente primeiro, como a API devolve) ->
-// mesmo resultado do caso 4 (ordenação por time.created).
-test("ordem invertida da API não altera a extração", () => {
+// ordenação por time.created: a acumulação de reasoning sai em ordem
+// CRONOLÓGICA (não invertida) e os tokens somam como no caso 4.
+test("ordem invertida da API não altera a extração (reasoning em ordem cronológica)", () => {
   const reversed = [
     msg("idle", 1_300, { outcome: "succeeded" }),
     msg("assistant", 1_200, {
-      content: [{ type: "text", text: "resposta final" }],
+      content: [
+        { type: "reasoning", text: "segundo passo" },
+        { type: "text", text: "resposta final" },
+      ],
       tokens: { input: 200, output: 20, reasoning: 7, cache: { read: 11, write: 0 } },
     }),
     msg("idle", 1_150, { outcome: "succeeded" }),
     msg("assistant", 1_100, {
-      content: [{ type: "text", text: "vou pesquisar" }],
+      content: [
+        { type: "reasoning", text: "primeiro passo" },
+        { type: "text", text: "vou pesquisar" },
+      ],
       tokens: { input: 100, output: 10, reasoning: 5, cache: { read: 0, write: 0 } },
     }),
     user("pesquise e responda", 1_000),
   ];
   const details = extractTurnDetails(reversed);
-  assert.equal(details.reasoning, null); // última assistant não tem partes de reasoning
+  assert.equal(details.reasoning, "primeiro passo\n\nsegundo passo");
   assert.deepEqual(details.tokens, {
     input: 300,
     output: 30,

@@ -1,16 +1,13 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Brain, Copy, Ellipsis, ListTodo } from "lucide-react";
+import { Copy, Ellipsis } from "lucide-react";
 import type { ChatMessage } from "@orq-open/shared";
 import { copyTextToClipboard } from "./MarkdownContent";
 
-// Menu "⋯" da resposta do assistente (Fase 4 — UX arejado): após pronta, a
-// bolha NÃO renderiza mais Pensamento/atividades automaticamente — o usuário
-// espia o que quiser inline via menu (estado dos blocos vive em
-// ChatMessageBubble; o menu só emite os toggles). Itens condicionais:
-// - "Ver/Ocultar raciocínio" — só quando message.reasoning tem texto;
-// - "Ver/Ocultar ações (N)" — só quando message.activities?.length > 0;
-// - "Copiar resposta" — sempre (reusa copyTextToClipboard do MarkdownContent).
-// Sem raciocínio nem ações, o menu mostra só "Copiar resposta".
+// Menu "⋯" da resposta do assistente: só ações ("Copiar resposta", reusa
+// copyTextToClipboard do MarkdownContent). Fase 2B: raciocínio/ações não são
+// mais espionados por aqui — os rastros aparecem ABERTOS por padrão como
+// blocos com controle próprio de recolher/expandir (chevron no header de cada
+// bloco), então o menu não duplica toggles de mostrar/ocultar.
 // Fecha no clique fora ou no Esc; ancorado pela borda DIREITA do botão
 // (abre para a esquerda) para nunca cortar fora do drawer.
 // Fase 5: botão discreto (opacity-60 -> 100 em hover/focus/aberto), dropdown
@@ -19,23 +16,9 @@ import { copyTextToClipboard } from "./MarkdownContent";
 // menu (o drawer, em fase de bolha, nem vê o evento); com o menu fechado o
 // Esc segue para o drawer (fecha o painel).
 
-export function MessageActionsMenu({
-  message,
-  showReasoning,
-  onToggleReasoning,
-  showActivities,
-  onToggleActivities,
-}: {
-  message: ChatMessage;
-  showReasoning: boolean;
-  onToggleReasoning: () => void;
-  showActivities: boolean;
-  onToggleActivities: () => void;
-}) {
+export function MessageActionsMenu({ message }: { message: ChatMessage }) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement | null>(null);
-  const reasoning = message.reasoning?.trim() ?? "";
-  const activityCount = message.activities?.length ?? 0;
 
   // Clique fora + Esc fecham o menu (listeners só com o menu aberto).
   useEffect(() => {
@@ -84,26 +67,6 @@ export function MessageActionsMenu({
           role="menu"
           className="chat-pop absolute right-0 top-[calc(100%+6px)] z-20 w-44 rounded-lg border border-slate-700 bg-slate-800 py-1 shadow-xl"
         >
-          {reasoning.length > 0 && (
-            <MenuItem
-              icon={<Brain className="h-3.5 w-3.5 shrink-0 text-slate-500" aria-hidden />}
-              label={showReasoning ? "Ocultar raciocínio" : "Ver raciocínio"}
-              onClick={() => {
-                onToggleReasoning();
-                setOpen(false);
-              }}
-            />
-          )}
-          {activityCount > 0 && (
-            <MenuItem
-              icon={<ListTodo className="h-3.5 w-3.5 shrink-0 text-slate-500" aria-hidden />}
-              label={`${showActivities ? "Ocultar" : "Ver"} ações (${activityCount})`}
-              onClick={() => {
-                onToggleActivities();
-                setOpen(false);
-              }}
-            />
-          )}
           <MenuItem
             icon={<Copy className="h-3.5 w-3.5 shrink-0 text-slate-500" aria-hidden />}
             label="Copiar resposta"
