@@ -19,6 +19,7 @@ import {
   validateVaultPath,
 } from "../services/memoryVault.js";
 import { syncAgentsSection, syncVaultPermission } from "../sidecar/configGenerator.js";
+import { extraAllowDirsFromEnv } from "../sidecar/permissions.js";
 import type { SidecarManager } from "../sidecar/SidecarManager.js";
 
 // Rotas da aba Configurações: cofre Obsidian (memória persistente) + regras
@@ -183,7 +184,7 @@ export function registerSettingsRoutes(app: FastifyInstance, manager: SidecarMan
 
     // Permissão external_directory no motor isolado (se a config existir).
     const homeDir = manager.status().homeDir;
-    if (!syncVaultPermission(homeDir, vaultPath)) {
+    if (!syncVaultPermission(homeDir, vaultPath, extraAllowDirsFromEnv())) {
       request.log.warn("config isolada ausente: permissão do cofre não sincronizada");
     }
 

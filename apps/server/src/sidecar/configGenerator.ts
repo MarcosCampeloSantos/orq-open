@@ -4,6 +4,7 @@ import type { ProviderModel } from "@orq-open/shared";
 import { listAgents } from "../db/agents.js";
 import { getGlobalAgentRules } from "../db/settings.js";
 import { composeAgentSystemPrompt } from "../services/memoryVault.js";
+import { applyDirectoryPermissions } from "./permissions.js";
 
 // A config isolada (<home>/config/opencode/opencode.json) é a FONTE ÚNICA de
 // provedores/modelos: o app faz read-modify-write neste arquivo (nunca
@@ -122,31 +123,22 @@ export function syncAgentsSection(homeDir: string): boolean {
   return true;
 }
 
-// Regra de permissão do motor (V2: chave top-level "permissions" = array
-// ordenado de {action, resource, effect}; a última regra que casa vence).
-export type PermissionRule = { action: string; resource: string; effect: string };
+export type { PermissionRule } from "./permissions.js";
 
-// Sincroniza a permissão de diretório externo do motor com o cofre atual.
-// O cofre do usuário fica FORA do workspace do motor
-// (<raiz>/data/opencode-home/workspace — cwd do spawn), logo o agente
-// precisa de allow explícito "external_directory" para ler/escrever notas.
-// Read-modify-write: remove apenas regras external_directory antigas (não
-// acumula paths velhos quando o cofre muda) e preserva as demais chaves.
-// vaultPath === null remove a regra (cofre não configurado).
-export function syncVaultPermission(homeDir: string, vaultPath: string | null): boolean {
+// Sincroniza as permissões external_directory da config isolada: cofre
+// Obsidian do usuário + pastas extras do ORQ_ALLOW_DIRS (ex.: clones de
+// trabalho dos agentes). O cofre e essas pastas ficam FORA do workspace do
+// motor (<raiz>/data/opencode-home/workspace — cwd do spawn), logo o agente
+// precisa de allow explícito para ler/escrever. As regras são puras
+// (permissions.ts); aqui só o read/write atômico do arquivo.
+export function syncVaultPermission(
+  homeDir: string,
+  vaultPath: string | null,
+  extraAllow: string[] = [],
+): boolean {
   const doc = readIsolatedConfig(homeDir);
   if (doc === null) return false;
-  const existing: unknown[] = Array.isArray(doc.permissions) ? doc.permissions : [];
-  const kept = existing.filter((rule) => {
-    if (typeof rule !== "object" || rule === null) return true;
-    return (rule as Record<string, unknown>).action !== "external_directory";
-  });
-  if (vaultPath !== null) {
-    kept.push({ action: "external_directory", resource: vaultPath, effect: "allow" });
-  }
-  const record = doc as Record<string, unknown>;
-  if (kept.length === 0) delete record.permissions;
-  else record.permissions = kept;
+  applyDirectoryPermissions(doc, vaultPath, extraAllow);
   writeIsolatedConfig(homeDir, doc);
   return true;
 }

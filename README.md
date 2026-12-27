@@ -77,6 +77,11 @@ projeto é **agnóstico de IA** — nenhum fornecedor/modelo vem pré-configurad
 Conflito de porta: o `start.ps1` derruba o que o projeto deixou rodar e, se
 mesmo assim algo estiver ocupando a porta, avisa e aborta.
 
+Pastas externas dos agentes: `ORQ_ALLOW_DIRS` (lista separada por `;`) cria
+regras `external_directory` de allow na config isolada do motor — para o
+agente ler/escrever fora de `data\` (ex.: clones de trabalho em outra pasta).
+Sem valor padrão: defina no ambiente de quem sobe o servidor, por sessão.
+
 ## Contas conectadas (GitHub)
 
 Na aba Configurações: um tile do GitHub que abre as opções em modal — login pelo

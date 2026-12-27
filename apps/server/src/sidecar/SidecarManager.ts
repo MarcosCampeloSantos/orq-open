@@ -7,6 +7,7 @@ import { OpencodeAdapter } from "../opencode/OpencodeAdapter.js";
 import { getMemoryVaultPath } from "../db/settings.js";
 import { GITHUB_SECRET_NAME, readSecret } from "../services/secretStore.js";
 import { ensureIsolatedConfig, syncAgentsSection, syncVaultPermission } from "./configGenerator.js";
+import { extraAllowDirsFromEnv } from "./permissions.js";
 
 export type BinarySource = "portable" | "env" | "path";
 
@@ -170,9 +171,10 @@ export class SidecarManager {
       const ensured = ensureIsolatedConfig(this.homeDir);
       if (ensured.created) this.logger.info(`config isolada criada: ${ensured.path}`);
       syncAgentsSection(this.homeDir);
-      // Cofre Obsidian do usuário fica fora do workspace do motor: garante a
-      // regra external_directory na config isolada ao carregar (hot-reload).
-      syncVaultPermission(this.homeDir, getMemoryVaultPath());
+      // Cofre Obsidian do usuário e pastas extras (ORQ_ALLOW_DIRS) ficam fora
+      // do workspace do motor: garante as regras external_directory na config
+      // isolada ao carregar (o motor hot-reload em ~1,5s).
+      syncVaultPermission(this.homeDir, getMemoryVaultPath(), extraAllowDirsFromEnv());
     } catch (error) {
       this.lastError = `falha ao preparar config isolada: ${String(error)}`;
       this.logger.error(this.lastError);
