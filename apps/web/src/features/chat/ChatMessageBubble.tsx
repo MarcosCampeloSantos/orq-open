@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from "react";
 import type { ChatActivityItem, ChatMessage } from "@orq-open/shared";
-import { RotateCcw, X } from "lucide-react";
+import { ArrowRightLeft, RotateCcw, X } from "lucide-react";
+import { useOrqStore } from "../../store/useOrqStore";
 import { ChatActivityPanel } from "./ChatActivityPanel";
 import { MarkdownContent } from "./MarkdownContent";
 import { MessageActionsMenu } from "./MessageActionsMenu";
@@ -15,7 +16,9 @@ import { getLiveStatusPreview } from "./reasoningPreview";
 //   altura/scroll interno) — a largura do card nunca muda. Estado dos peeks
 //   controlado por useState (nunca fecha sozinho em re-render). Resposta em
 //   Markdown seguro (MarkdownContent) + rodapé de metadados arejado
-//   (gap-x-3 gap-y-1). Entrada da mensagem: fade + leve translateY.
+//   (gap-x-3 gap-y-1). Entrada da mensagem: fade + leve translateY. Mensagem
+//   delegada (originAgentId — escrita por outro agente em nome do usuário)
+//   ganha badge discreto "Delegado por <nome>" (nome via snapshot; fallback id).
 // - ChatStreamingBubble: mesma casca/largura da resposta persistida (a troca
 //   no chat.done não salta). `text` já chega REVELADO suavemente (o hook
 //   useSmoothStream roda no drawer). Sem bloco de "Pensamento" aberto: UMA
@@ -152,6 +155,14 @@ export function ChatMessageBubble({
 }) {
   const isUser = message.role === "user";
   const origin = isUser ? null : originLabel(message);
+  // Mensagens escritas por OUTRO agente em nome do usuário (delegação):
+  // badge discreto "Delegado por <nome>" — nome resolvido pelo snapshot de
+  // agentes (fallback: o próprio id). null quando a mensagem é do usuário real.
+  const delegatedBy = useOrqStore((s) => {
+    if (!message.originAgentId) return null;
+    const agent = s.snapshot?.agents.find((a) => a.id === message.originAgentId);
+    return agent?.name ?? message.originAgentId;
+  });
   // "Tentar novamente" só em mensagem do usuário com desfecho ruim (falhou/
   // interrompida) — nunca em handoff/etapa de tarefa. Reenvia o conteúdo
   // original; a mensagem antiga permanece no histórico marcada como falhou.
@@ -193,8 +204,18 @@ export function ChatMessageBubble({
           />
         )}
         {isUser ? (
-          // Usuário: texto cru (preserva exatamente o que foi digitado).
-          <p className="whitespace-pre-wrap break-words leading-relaxed">{message.content}</p>
+          <>
+            {delegatedBy && (
+              <div className="mb-1.5 flex justify-end">
+                <span className="inline-flex items-center gap-1 rounded-full bg-indigo-400/10 px-2 py-0.5 text-[10px] font-medium text-indigo-300/90">
+                  <ArrowRightLeft className="h-3 w-3" aria-hidden />
+                  Delegado por {delegatedBy}
+                </span>
+              </div>
+            )}
+            {/* Usuário: texto cru (preserva exatamente o que foi digitado). */}
+            <p className="whitespace-pre-wrap break-words leading-relaxed">{message.content}</p>
+          </>
         ) : (
           <MarkdownContent text={message.content} />
         )}

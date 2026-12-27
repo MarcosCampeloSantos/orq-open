@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import type {
   AppStateSnapshot,
+  ApprovalRequest,
   ChatActivityItem,
   PermissionRequest,
   QuestionForm,
@@ -56,6 +57,10 @@ type OrqStore = {
   // pedidos ativos logo após o F5, sem abrir nenhum chat.
   pendingPermissions: Record<string, PermissionRequest[]>;
   pendingForms: Record<string, QuestionForm[]>;
+  // Aprovações inline pedidas pelos agentes ao humano (bucket volátil do
+  // servidor): mesmo ciclo de vida das demais interações (asked -> card,
+  // resolved -> remove). Somem no restart do servidor (o agente re-pede).
+  pendingApprovals: Record<string, ApprovalRequest[]>;
 
   hydrate: () => Promise<void>;
   applyEvent: (event: SseEvent) => void;
@@ -70,6 +75,7 @@ type OrqStore = {
     agentId: string,
     permissions: PermissionRequest[],
     forms: QuestionForm[],
+    approvals: ApprovalRequest[],
   ) => void;
   // Remove handoffs com mais de maxAgeMs (usado pelas linhas de handoff 3D).
   pruneHandoffs: (maxAgeMs: number) => void;
@@ -105,6 +111,7 @@ export const useOrqStore = create<OrqStore>()((set, get) => ({
   lastHandoffs: [],
   pendingPermissions: {},
   pendingForms: {},
+  pendingApprovals: {},
 
   hydrate: async () => {
     set({ hydrating: true });
@@ -116,6 +123,7 @@ export const useOrqStore = create<OrqStore>()((set, get) => ({
         snapshot,
         pendingPermissions: snapshot.pendingPermissions,
         pendingForms: snapshot.pendingForms,
+        pendingApprovals: snapshot.pendingApprovals,
         hydrateError: null,
       });
     } catch (err) {
@@ -132,6 +140,7 @@ export const useOrqStore = create<OrqStore>()((set, get) => ({
           snapshot: event.payload,
           pendingPermissions: event.payload.pendingPermissions,
           pendingForms: event.payload.pendingForms,
+          pendingApprovals: event.payload.pendingApprovals,
         });
         return;
 
@@ -316,6 +325,35 @@ export const useOrqStore = create<OrqStore>()((set, get) => ({
         return;
       }
 
+      // Aprovações inline (pedido direto do agente ao humano): asked traz o
+      // item completo (upsert por id); resolved traz só o id + decisão (remove
+      // o card). Mesma vida das permissões/perguntas — sobrevive ao fim do
+      // turno do agente (o turno já encerrou quando o pedido foi feito).
+      case "approval.requested": {
+        const { agentId, approval } = event.payload;
+        const current = get().pendingApprovals[agentId] ?? [];
+        set({
+          pendingApprovals: {
+            ...get().pendingApprovals,
+            [agentId]: upsertById(current, approval),
+          },
+        });
+        return;
+      }
+
+      case "approval.resolved": {
+        const { agentId, approvalId } = event.payload;
+        const current = get().pendingApprovals[agentId];
+        if (!current) return;
+        set({
+          pendingApprovals: {
+            ...get().pendingApprovals,
+            [agentId]: removeById(current, approvalId),
+          },
+        });
+        return;
+      }
+
       case "engine.status":
         set({ engineStatus: event.payload.status });
         return;
@@ -351,10 +389,11 @@ export const useOrqStore = create<OrqStore>()((set, get) => ({
 
   setEngineStatus: (status) => set({ engineStatus: status }),
 
-  syncAgentInteractions: (agentId, permissions, forms) =>
+  syncAgentInteractions: (agentId, permissions, forms, approvals) =>
     set((state) => ({
       pendingPermissions: { ...state.pendingPermissions, [agentId]: permissions },
       pendingForms: { ...state.pendingForms, [agentId]: forms },
+      pendingApprovals: { ...state.pendingApprovals, [agentId]: approvals },
     })),
 
   pruneHandoffs: (maxAgeMs) => {

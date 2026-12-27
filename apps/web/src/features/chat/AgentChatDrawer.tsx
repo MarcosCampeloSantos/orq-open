@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 import type {
   AgentConfig,
+  ApprovalRequest,
   ChatMessage,
   PermissionRequest,
   QuestionForm,
@@ -306,18 +307,21 @@ export function AgentChatDrawer({ agentId, onClose }: { agentId: string; onClose
         context?: ContextUsage;
         pendingPermissions?: PermissionRequest[];
         pendingForms?: QuestionForm[];
+        pendingApprovals?: ApprovalRequest[];
       }>(`/api/agents/${agentId}/chat`);
       // Merge (não replace): um loadHistory defasado não apaga a mensagem
       // otimista recém-anexada pelo send().
       setMessages((current) => mergeMessages(result.messages, current));
       setSubagents(result.subagents ?? []);
-      // Interações ao vivo do agente (permissões/perguntas): a rota é a fonte
-      // mais fresca do agente aberto — o badge do Escritório e os cards ficam
-      // sincronizados já na abertura do chat (eventos SSE mantêm depois).
+      // Interações ao vivo do agente (permissões/perguntas/aprovações): a rota
+      // é a fonte mais fresca do agente aberto — o badge do Escritório e os
+      // cards ficam sincronizados já na abertura do chat (eventos SSE mantêm
+      // depois).
       syncAgentInteractions(
         agentId,
         result.pendingPermissions ?? [],
         result.pendingForms ?? [],
+        result.pendingApprovals ?? [],
       );
       // Fase 3: a barra acompanha o histórico (chat.done recarrega e o
       // turno novo reporta os tokens reais da sessão atual).

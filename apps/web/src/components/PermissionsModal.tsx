@@ -1,17 +1,23 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
-import { ShieldCheck, Trash2, TriangleAlert, X } from "lucide-react";
+import { BadgeCheck, HelpCircle, MessageSquare, ShieldAlert, ShieldCheck, Trash2, TriangleAlert, X } from "lucide-react";
 import type { SavedPermission } from "@orq-open/shared";
 import { deleteJson, getJson } from "../api";
+import { useOrqStore } from "../store/useOrqStore";
 import { Alert, Spinner } from "./ui";
 import { confirmAction } from "./confirm";
 
-// Modal de permissões salvas ("Permitir sempre") — aberto pelo botão Permissões
-// do Escritório (OfficeTab). Fonte: GET /api/permissions/saved (o motor é a
-// fonte; o servidor agrega workspace + repoPath das demandas com dedup por id).
-// - Lista agrupada por pasta do projeto (caminho em monospace);
+// Modal de permissões salvas ("Permitir sempre") + interações pendentes —
+// aberto pelo botão Permissões do Escritório (OfficeTab).
+// - Bloco "Aguardando resposta agora": permissões, perguntas e aprovações
+//   pendentes por agente (vivo via useOrqStore — SSE mantém atualizado com o
+//   modal aberto); cada item tem "Abrir chat" que fecha o modal e abre o chat
+//   do agente (onOpenChat do OfficeTab). Some quando nada está pendente;
+// - Lista de permissões salvas: GET /api/permissions/saved (o servidor agrega
+//   workspace + repoPath das demandas com dedup por id), agrupada por pasta do
+//   projeto (caminho em monospace);
 // - Remoção com confirmação (confirmAction danger) + toast de sucesso;
-// - DELETE com ?directory= do item: o servidor sabe onde buscar;
+//   DELETE com ?directory= do item: o servidor sabe onde buscar;
 // - Fecha com Esc, clique no fundo ou o X (componente montado só quando
 //   aberto — o OfficeTab controla a visibilidade).
 
@@ -21,7 +27,42 @@ type SavedListResponse = { permissions: SavedPermission[] };
 // preenche directory a partir dos locations consultados).
 const NO_DIRECTORY_LABEL = "local padrão";
 
-export function PermissionsModal({ onClose }: { onClose: () => void }) {
+type PendingKind = "permissao" | "pergunta" | "aprovacao";
+
+type PendingRow = { key: string; kind: PendingKind; title: string };
+
+type PendingGroup = { agentId: string; rows: PendingRow[] };
+
+// Metadados visuais por tipo de interação (mesma família de cores dos cards
+// do chat: âmbar = permissão, índigo = pergunta, violeta = aprovação).
+const PENDING_KIND_META: Record<
+  PendingKind,
+  { label: string; icon: typeof ShieldAlert; chipClass: string }
+> = {
+  permissao: {
+    label: "Permissão",
+    icon: ShieldAlert,
+    chipClass: "border-amber-400/25 bg-amber-400/10 text-amber-200",
+  },
+  pergunta: {
+    label: "Pergunta",
+    icon: HelpCircle,
+    chipClass: "border-indigo-400/25 bg-indigo-400/10 text-indigo-200",
+  },
+  aprovacao: {
+    label: "Aprovação",
+    icon: BadgeCheck,
+    chipClass: "border-violet-400/25 bg-violet-400/10 text-violet-200",
+  },
+};
+
+export function PermissionsModal({
+  onClose,
+  onOpenChat,
+}: {
+  onClose: () => void;
+  onOpenChat: (agentId: string) => void;
+}) {
   const [permissions, setPermissions] = useState<SavedPermission[] | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -81,6 +122,61 @@ export function PermissionsModal({ onClose }: { onClose: () => void }) {
     }
   }
 
+  // Interações pendentes ao vivo (store — SSE mantém o modal atualizado com
+  // ele aberto): agrupadas por agente na ordem em que aparecem (permissões ->
+  // perguntas -> aprovações). O nome do agente vem do snapshot (fallback: id).
+  const pendingPermissions = useOrqStore((s) => s.pendingPermissions);
+  const pendingForms = useOrqStore((s) => s.pendingForms);
+  const pendingApprovals = useOrqStore((s) => s.pendingApprovals);
+  const agents = useOrqStore((s) => s.snapshot?.agents);
+
+  const pendingGroups = useMemo<PendingGroup[]>(() => {
+    const ordered: PendingGroup[] = [];
+    const byAgent = new Map<string, PendingGroup>();
+    const push = (agentId: string, row: PendingRow) => {
+      let group = byAgent.get(agentId);
+      if (!group) {
+        group = { agentId, rows: [] };
+        byAgent.set(agentId, group);
+        ordered.push(group);
+      }
+      group.rows.push(row);
+    };
+    for (const [agentId, items] of Object.entries(pendingPermissions)) {
+      for (const item of items) {
+        const target = item.resources.join(", ") || "(alvo não informado)";
+        push(agentId, {
+          key: item.id,
+          kind: "permissao",
+          title: `${item.action || "ação"} → ${target}`,
+        });
+      }
+    }
+    for (const [agentId, items] of Object.entries(pendingForms)) {
+      for (const item of items) {
+        push(agentId, {
+          key: item.id,
+          kind: "pergunta",
+          title: item.title || "Pergunta do agente",
+        });
+      }
+    }
+    for (const [agentId, items] of Object.entries(pendingApprovals)) {
+      for (const item of items) {
+        push(agentId, {
+          key: item.id,
+          kind: "aprovacao",
+          title: item.pergunta || "Aprovação solicitada",
+        });
+      }
+    }
+    return ordered;
+  }, [pendingPermissions, pendingForms, pendingApprovals]);
+
+  const pendingCount = pendingGroups.reduce((sum, group) => sum + group.rows.length, 0);
+  const agentName = (agentId: string) =>
+    agents?.find((candidate) => candidate.id === agentId)?.name ?? agentId;
+
   // Agrupamento estável por pasta (ordem de chegada preservada).
   const groups: { directory: string; items: SavedPermission[] }[] = [];
   const byDirectory = new Map<string, SavedPermission[]>();
@@ -127,6 +223,59 @@ export function PermissionsModal({ onClose }: { onClose: () => void }) {
         </div>
 
         <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
+          {pendingCount > 0 && (
+            <div className="mb-4">
+              <div className="flex items-center gap-2">
+                <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">
+                  Aguardando resposta agora
+                </p>
+                <span className="rounded-full bg-indigo-400/10 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-300">
+                  {pendingCount}
+                </span>
+              </div>
+              <ul className="mt-1.5 space-y-1.5">
+                {pendingGroups.map((group) => (
+                  <li
+                    key={group.agentId}
+                    className="rounded-md border border-slate-800 bg-slate-950/50 px-3 py-2"
+                  >
+                    <p className="text-[11px] font-semibold text-slate-200">
+                      {agentName(group.agentId)}
+                    </p>
+                    <ul className="mt-1 space-y-1">
+                      {group.rows.map((row) => {
+                        const meta = PENDING_KIND_META[row.kind];
+                        const Icon = meta.icon;
+                        return (
+                          <li key={row.key} className="flex items-center gap-2">
+                            <span
+                              className={`inline-flex shrink-0 items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10px] font-semibold ${meta.chipClass}`}
+                            >
+                              <Icon className="h-3 w-3" aria-hidden />
+                              {meta.label}
+                            </span>
+                            <span className="min-w-0 flex-1 truncate text-[11px] text-slate-300">
+                              {row.title}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => onOpenChat(group.agentId)}
+                              className="inline-flex shrink-0 items-center gap-1 rounded-md border border-slate-600 px-2 py-0.5 text-[10px] font-medium text-slate-300 hover:bg-slate-800"
+                            >
+                              <MessageSquare className="h-3 w-3" aria-hidden />
+                              Abrir chat
+                            </button>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  </li>
+                ))}
+              </ul>
+              <div className="mt-4 border-t border-slate-800" />
+            </div>
+          )}
+
           {loading && (
             <p className="flex items-center gap-2 text-xs text-slate-400">
               <Spinner /> carregando permissões salvas…

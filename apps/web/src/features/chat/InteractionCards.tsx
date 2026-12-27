@@ -1,6 +1,7 @@
 import { useState } from "react";
-import { Check, HelpCircle, ShieldAlert, X } from "lucide-react";
+import { BadgeCheck, Check, HelpCircle, ShieldAlert, X } from "lucide-react";
 import type {
+  ApprovalRequest,
   FormField,
   FormOption,
   FormWhen,
@@ -11,14 +12,14 @@ import { postJson } from "../../api";
 import { useOrqStore } from "../../store/useOrqStore";
 import { Badge, Spinner } from "../../components/ui";
 
-// Cards de interação ao vivo no chat (Bloco 2): permissões e perguntas/formulários
-// que o agente precisa que o USUÁRIO responda para continuar. Vivem acima do
-// composer (AgentChatDrawer) e independentemente do streaming — a espera é do
-// usuário, não do turno.
-// - Fonte: slices pendingPermissions/pendingForms do useOrqStore (hidratados
-//   pelo snapshot, sincronizados ao abrir o chat e atualizados via eventos SSE
-//   interaction.*); responder com sucesso faz o servidor emitir o resolved e o
-//   card some sozinho.
+// Cards de interação ao vivo no chat (Bloco 2): permissões, perguntas/formulários
+// e aprovações inline que o agente precisa que o USUÁRIO responda para continuar.
+// Vivem acima do composer (AgentChatDrawer) e independentemente do streaming —
+// a espera é do usuário, não do turno.
+// - Fonte: slices pendingPermissions/pendingForms/pendingApprovals do
+//   useOrqStore (hidratados pelo snapshot, sincronizados ao abrir o chat e
+//   atualizados via eventos SSE); responder com sucesso faz o servidor emitir o
+//   resolved e o card some sozinho.
 // - Linguagem 100% humana: nenhum termo interno de infraestrutura.
 
 const INPUT_CLASS =
@@ -764,22 +765,181 @@ export function QuestionFormCard({ form }: { form: QuestionForm }) {
   );
 }
 
+// ---------------------------------------------------------------- aprovação
+
+// Aprovação inline pedida pelo agente ao humano (colaboração do escritório):
+// o agente ENCERROU o turno e espera a decisão — card dedicado (violeta,
+// família própria, longe do âmbar das permissões e do índigo das perguntas).
+// `pergunta` em destaque; `contexto` limpo (recolhível quando longo); motivo
+// opcional inline ao recusar. Responder em sucesso faz o servidor emitir o
+// resolved e o card sumir sozinho.
+export function ApprovalRequestCard({ approval }: { approval: ApprovalRequest }) {
+  const [busy, setBusy] = useState<"aprovada" | "rejeitada" | null>(null);
+  const [rejecting, setRejecting] = useState(false);
+  const [feedback, setFeedback] = useState("");
+  const [showContext, setShowContext] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  // stepLabel não integra o contrato atual — badge discreto DEFENSIVO (só
+  // aparece se uma versão futura trouxer o campo).
+  const stepLabel = (approval as ApprovalRequest & { stepLabel?: string }).stepLabel;
+  const contexto = approval.contexto?.trim() ?? "";
+  const longContext = contexto.length > 160;
+
+  // Trava de clique duplo: busy !== null desliga os botões até a resposta
+  // voltar (sucesso -> o card some via resolved; erro -> busy libera de novo
+  // e a mensagem fica preservada para nova tentativa).
+  async function reply(decisao: "aprovada" | "rejeitada") {
+    if (busy) return;
+    setBusy(decisao);
+    setError(null);
+    try {
+      await postJson(`/api/agents/${approval.agentId}/approvals/${approval.id}/reply`, {
+        decisao,
+        ...(decisao === "rejeitada" && feedback.trim() !== ""
+          ? { feedback: feedback.trim() }
+          : {}),
+      });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+      setBusy(null);
+    }
+  }
+
+  return (
+    <div className="rounded-xl border border-violet-400/25 bg-violet-400/[0.05] p-3.5" role="alert">
+      <div className="flex items-center gap-2">
+        <BadgeCheck className="h-4 w-4 shrink-0 text-violet-300" aria-hidden />
+        <h4 className="min-w-0 flex-1 truncate text-xs font-semibold text-violet-100">
+          Aprovação solicitada
+        </h4>
+        {stepLabel && <Badge tone="neutral">{stepLabel}</Badge>}
+      </div>
+
+      <p className="mt-2 whitespace-pre-wrap break-words text-xs leading-relaxed text-slate-200">
+        {approval.pergunta}
+      </p>
+
+      {contexto &&
+        (longContext ? (
+          <div className="mt-2">
+            <button
+              type="button"
+              onClick={() => setShowContext((value) => !value)}
+              aria-expanded={showContext}
+              className="text-[10px] font-medium text-slate-400 transition-colors hover:text-slate-200"
+            >
+              {showContext ? "Ocultar contexto" : "Ver contexto"}
+            </button>
+            {showContext && (
+              <p className="mt-1.5 whitespace-pre-wrap break-words rounded-md bg-slate-950/60 px-2 py-1.5 text-[11px] leading-relaxed text-slate-400">
+                {contexto}
+              </p>
+            )}
+          </div>
+        ) : (
+          <p className="mt-1.5 text-[11px] leading-relaxed text-slate-400">{contexto}</p>
+        ))}
+
+      {!rejecting ? (
+        <div className="mt-3 flex flex-wrap gap-1.5">
+          <button
+            type="button"
+            onClick={() => void reply("aprovada")}
+            disabled={busy !== null}
+            className="rounded-md border border-emerald-400/30 bg-emerald-400/10 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-200 hover:bg-emerald-400/20 disabled:opacity-50"
+          >
+            Aprovar
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setRejecting(true);
+              setError(null);
+            }}
+            disabled={busy !== null}
+            className="rounded-md border border-rose-400/30 bg-rose-400/10 px-2.5 py-1.5 text-[11px] font-semibold text-rose-200 hover:bg-rose-400/20 disabled:opacity-50"
+          >
+            Recusar
+          </button>
+        </div>
+      ) : (
+        <div className="mt-3 flex items-center gap-1.5">
+          <input
+            autoFocus
+            value={feedback}
+            onChange={(event) => setFeedback(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") {
+                event.preventDefault();
+                void reply("rejeitada");
+              }
+              if (event.key === "Escape") {
+                setRejecting(false);
+                setFeedback("");
+              }
+            }}
+            placeholder="motivo (opcional) — Enter confirma"
+            maxLength={280}
+            disabled={busy !== null}
+            className="min-w-0 flex-1 rounded-md border border-slate-600 bg-slate-900/70 px-2 py-1 text-[11px] text-slate-100 placeholder:text-slate-500 focus:border-rose-400/50 focus:outline-none disabled:opacity-50"
+          />
+          <button
+            type="button"
+            onClick={() => void reply("rejeitada")}
+            disabled={busy !== null}
+            title="confirmar a recusa"
+            aria-label="Confirmar"
+            className="shrink-0 rounded-md border border-rose-400/30 bg-rose-400/10 p-1.5 text-rose-200 hover:bg-rose-400/20 disabled:opacity-50"
+          >
+            <Check className="h-3.5 w-3.5" aria-hidden />
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setRejecting(false);
+              setFeedback("");
+            }}
+            disabled={busy !== null}
+            title="cancelar"
+            aria-label="Cancelar"
+            className="shrink-0 rounded-md border border-slate-600 p-1.5 text-slate-300 hover:bg-slate-800 disabled:opacity-50"
+          >
+            <X className="h-3.5 w-3.5" aria-hidden />
+          </button>
+        </div>
+      )}
+
+      {error && (
+        <p className="mt-1.5 text-[11px] text-rose-300" role="alert">
+          {error}
+        </p>
+      )}
+    </div>
+  );
+}
+
 // ------------------------------------------------------------------ wrapper
 
 // Referências estáveis para o seletor do store (evita re-render com [] novo).
 const EMPTY_PERMISSIONS: PermissionRequest[] = [];
 const EMPTY_FORMS: QuestionForm[] = [];
+const EMPTY_APPROVALS: ApprovalRequest[] = [];
 
-// Cards de interação do agente: permissões primeiro, depois perguntas — logo
+// Cards de interação do agente: permissões, aprovações e perguntas — logo
 // acima do composer (AgentChatDrawer), independentemente do streaming.
 export function InteractionCards({ agentId }: { agentId: string }) {
   const permissions = useOrqStore((s) => s.pendingPermissions[agentId] ?? EMPTY_PERMISSIONS);
+  const approvals = useOrqStore((s) => s.pendingApprovals[agentId] ?? EMPTY_APPROVALS);
   const forms = useOrqStore((s) => s.pendingForms[agentId] ?? EMPTY_FORMS);
-  if (permissions.length === 0 && forms.length === 0) return null;
+  if (permissions.length === 0 && approvals.length === 0 && forms.length === 0) return null;
   return (
     <div className="mb-2 space-y-2.5">
       {permissions.map((request) => (
         <PermissionRequestCard key={request.id} request={request} />
+      ))}
+      {approvals.map((approval) => (
+        <ApprovalRequestCard key={approval.id} approval={approval} />
       ))}
       {forms.map((form) => (
         <QuestionFormCard key={form.id} form={form} />

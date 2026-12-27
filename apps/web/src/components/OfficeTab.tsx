@@ -14,8 +14,9 @@ import { RotateCcw, ShieldCheck, TriangleAlert } from "lucide-react";
 // - Estado 100% via useOrqStore (snapshot + SSE ao vivo + handoffs + motor);
 // - clicar em um agente (3D ou 2D) destaca a estação e abre o AgentChatDrawer;
 // - HUD compacta: status ao vivo, legenda de cores, reset de câmera, toggle 3D/2D;
-// - header: botão Permissões (modal de permissões salvas) com badge âmbar
-//   contando as interações pendentes de TODOS os agentes (fatias do store).
+// - header: botão Permissões (modal de permissões salvas + interações pendentes)
+//   com badge âmbar contando as interações aguardando resposta de TODOS os
+//   agentes (permissões + perguntas + aprovações — fatias do store).
 
 const MODE_STORAGE_KEY = "orq-office-mode";
 
@@ -36,6 +37,7 @@ export function OfficeTab() {
   const setEngineStatus = useOrqStore((s) => s.setEngineStatus);
   const pendingPermissions = useOrqStore((s) => s.pendingPermissions);
   const pendingForms = useOrqStore((s) => s.pendingForms);
+  const pendingApprovals = useOrqStore((s) => s.pendingApprovals);
 
   const [mode, setMode] = useState<ViewMode>(readStoredMode);
   // Motivo do fallback 2D (WebGL indisponível/perdido/erro de render); null = 3D saudável.
@@ -45,10 +47,11 @@ export function OfficeTab() {
   const controlsRef = useRef<OfficeControls | null>(null);
 
   // Interações aguardando o usuário em QUALQUER agente (badge do botão
-  // Permissões): permissões + perguntas somadas por agentId.
+  // Permissões): permissões + perguntas + aprovações somadas por agentId.
   const pendingCount =
     Object.values(pendingPermissions).reduce((sum, list) => sum + list.length, 0) +
-    Object.values(pendingForms).reduce((sum, list) => sum + list.length, 0);
+    Object.values(pendingForms).reduce((sum, list) => sum + list.length, 0) +
+    Object.values(pendingApprovals).reduce((sum, list) => sum + list.length, 0);
 
   // Seed do motor de execução (o SSE mantém atualizado depois disso).
   useEffect(() => {
@@ -101,15 +104,18 @@ export function OfficeTab() {
         <div className="min-w-0">
           <h2 className="text-xl font-semibold">Escritório</h2>
           <p className="text-sm text-slate-400">
-            {use3D
-              ? "Visão 3D low-poly do departamento — clique em uma estação para abrir o chat."
-              : "Plano 2D do escritório — clique em um agente para abrir o chat."}
+            Clique no Tech Lead para iniciar uma demanda ou em qualquer agente para conversar.
           </p>
         </div>
         <button
           type="button"
           onClick={() => setShowPermissions(true)}
-          title="permissões salvas do motor — gerencie o que ele lembra de parar de perguntar"
+          title="permissões salvas e interações aguardando resposta — gerencie o que o escritório lembra de parar de perguntar"
+          aria-label={
+            pendingCount > 0
+              ? `Permissões — ${pendingCount} interação(ões) aguardando resposta`
+              : "Permissões salvas"
+          }
           className="flex shrink-0 items-center gap-1.5 rounded-md border border-slate-700 px-3 py-1.5 text-xs text-slate-300 hover:bg-slate-800"
         >
           <ShieldCheck className="h-3.5 w-3.5 text-amber-300" aria-hidden />
@@ -252,7 +258,15 @@ export function OfficeTab() {
         <AgentChatDrawer agentId={selectedAgentId} onClose={() => setSelectedAgentId(null)} />
       )}
 
-      {showPermissions && <PermissionsModal onClose={() => setShowPermissions(false)} />}
+      {showPermissions && (
+        <PermissionsModal
+          onClose={() => setShowPermissions(false)}
+          onOpenChat={(agentId) => {
+            setSelectedAgentId(agentId);
+            setShowPermissions(false);
+          }}
+        />
+      )}
     </section>
   );
 }

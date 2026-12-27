@@ -1,6 +1,30 @@
-import { useEffect, useMemo, useState } from "react";
+import { Fragment, useEffect, useMemo, useState } from "react";
+import {
+  DndContext,
+  DragOverlay,
+  KeyboardSensor,
+  PointerSensor,
+  closestCorners,
+  pointerWithin,
+  useDroppable,
+  useSensor,
+  useSensors,
+  type CollisionDetection,
+  type DragEndEvent,
+  type DragOverEvent,
+  type DragStartEvent,
+} from "@dnd-kit/core";
+import {
+  SortableContext,
+  arrayMove,
+  sortableKeyboardCoordinates,
+  useSortable,
+  verticalListSortingStrategy,
+} from "@dnd-kit/sortable";
+import { CSS } from "@dnd-kit/utilities";
 import { toast } from "sonner";
-import { GripVertical, Trash2 } from "lucide-react";
+import { ChevronLeft, ChevronRight, GripVertical, Plus, Shield, X } from "lucide-react";
+import type { AgentConfig } from "@orq-open/shared";
 import {
   RECOMMENDED_WORKFLOW_STEPS,
   generateStepKey,
@@ -8,6 +32,7 @@ import {
   stepsToStages,
   type Workflow,
   type WorkflowStage,
+  type WorkflowStageItem,
   type WorkflowStep,
 } from "@orq-open/shared";
 import { getJson } from "../api";
@@ -16,16 +41,18 @@ import { useOrqStore } from "../store/useOrqStore";
 import { Alert, Badge, Spinner } from "./ui";
 import { BTN_GHOST, INPUT_CLASS } from "./models/shared";
 
-// Editor visual do fluxo de trabalho padrão (Seção 3 de Configurações):
-// - stages ordenados; etapas do MESMO estágio rodam em paralelo; uma etapa
-//   depende de todas as etapas do estágio anterior (helpers puros do shared);
-// - reordenação: Drag & Drop nativo (alça dedicated) + botões ←/→ (acessível);
-// - gates de aprovação por etapa (checkbox) + rótulo curto (opcional, ≤60);
-// - salvar cria uma NOVA versão via PUT /api/workflows/default (versões
-//   antigas são preservadas — demandas em andamento mantêm o snapshot).
+// Editor visual do GUIA DE FLUXO DO TECH LEAD (Seção 3 de Configurações):
+// banda horizontal de colunas estreitas (Etapa 1, 2, …) ligadas por "→";
+// agentes na MESMA coluna rodam em paralelo; uma coluna depende de todas as
+// anteriores (helpers puros do shared: stepsToStages/stagesToSteps).
+// - dnd-kit: soltar um chip sobre outra coluna = paralelo; sobre a zona entre
+//   colunas (ou no fim) = nova etapa sequencial; ←/→ no foco/seleção movem
+//   entre colunas (KeyboardSensor + ativação por Space/Enter);
+// - clique no chip seleciona -> barra compacta abaixo da banda (objetivo curto
+//   ≤60 + "Pedir aprovação antes"); o chip mostra escudo quando pede aprovação;
+// - salvar cria uma NOVA versão via PUT /api/workflows/default (versões antigas
+//   preservadas — demandas em andamento mantêm o snapshot).
 // Linguagem 100% livre de termos internos do motor.
-
-type DragSource = { stageIndex: number; stepKey: string } | null;
 
 type SaveErrorBody = {
   error?: string;
@@ -52,6 +79,257 @@ function renumber(stages: WorkflowStage[]): WorkflowStage[] {
   return stages.map((stage, index) => ({ ...stage, index }));
 }
 
+function cloneStages(stages: WorkflowStage[]): WorkflowStage[] {
+  return stages.map((stage) => ({ ...stage, items: [...stage.items] }));
+}
+
+// Colisão: chip (alvo mais específico — reordena/move para a coluna do chip) >
+// coluna da etapa (padding — move para o fim da coluna) > zona entre colunas
+// (nova etapa sequencial). pointerWithin com ponteiro; closestCorners no teclado.
+const guideCollision: CollisionDetection = (args) => {
+  const collisions = args.pointerCoordinates ? pointerWithin(args) : closestCorners(args);
+  const isZone = (id: unknown) => {
+    const text = String(id);
+    return text.startsWith("stage:") || text.startsWith("gap:");
+  };
+  const chip = collisions.find((collision) => !isZone(collision.id));
+  if (chip) return [chip];
+  const stage = collisions.find(
+    (collision) => isZone(collision.id) && String(collision.id).startsWith("stage:"),
+  );
+  if (stage) return [stage];
+  const gap = collisions.find((collision) => String(collision.id).startsWith("gap:"));
+  return gap ? [gap] : [];
+};
+
+// ---------------------------------------------------------------- chip (corpo)
+
+// Corpo visual do chip — compartilhado entre o chip sortable e o DragOverlay.
+function ChipCore({ item, agentName }: { item: WorkflowStageItem; agentName: string }) {
+  return (
+    <>
+      <GripVertical className="h-3.5 w-3.5 shrink-0 cursor-grab text-slate-600" aria-hidden />
+      <span className="min-w-0 flex-1 truncate text-[11px] font-medium text-slate-200">
+        {agentName}
+      </span>
+      {item.requiresApproval && (
+        <Shield
+          className="h-3 w-3 shrink-0 text-amber-300/90"
+          aria-label="Pedir aprovação antes de rodar"
+        />
+      )}
+    </>
+  );
+}
+
+type MoveStageFn = (stageIndex: number, itemIndex: number, direction: -1 | 1) => void;
+
+// Chip sortable: arrastável (alça = o próprio chip), clicável (seleciona) e
+// navegável por teclado (←/→ movem entre colunas; Space/Enter ativam o drag do
+// dnd-kit — o handler mescla as duas coisas). Controles (←/→/×) discretos:
+// aparecem em hover/foco/seleção.
+function SortableGuideChip({
+  item,
+  stageIndex,
+  itemIndex,
+  agents,
+  selectedKey,
+  canRemove,
+  onSelect,
+  onRemove,
+  onMoveStage,
+}: {
+  item: WorkflowStageItem;
+  stageIndex: number;
+  itemIndex: number;
+  agents: AgentConfig[];
+  selectedKey: string | null;
+  canRemove: boolean;
+  onSelect: (stepKey: string) => void;
+  onRemove: (stepKey: string) => void;
+  onMoveStage: MoveStageFn;
+}) {
+  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
+    id: item.stepKey,
+  });
+  const selected = selectedKey === item.stepKey;
+  const agentName =
+    agents.find((agent) => agent.id === item.agentId)?.name ?? (item.agentId || "agente");
+
+  return (
+    <div
+      ref={setNodeRef}
+      style={{
+        transform: CSS.Transform.toString(transform),
+        transition,
+        opacity: isDragging ? 0.35 : undefined,
+      }}
+      {...attributes}
+      {...listeners}
+      onClick={() => onSelect(item.stepKey)}
+      onKeyDown={(event) => {
+        if ((event.key === "ArrowLeft" || event.key === "ArrowRight") && !isDragging) {
+          event.preventDefault();
+          onMoveStage(stageIndex, itemIndex, event.key === "ArrowLeft" ? -1 : 1);
+          return;
+        }
+        // Space/Enter seguem para o ativador do dnd-kit (drag pelo teclado).
+        listeners?.onKeyDown?.(event);
+      }}
+      title="Clique para editar · arraste para reposicionar"
+      className={`group flex cursor-grab select-none items-center gap-1.5 rounded-md border px-2 py-1.5 transition-colors active:cursor-grabbing ${
+        selected
+          ? "border-indigo-400/50 bg-indigo-400/10"
+          : "border-slate-700/60 bg-slate-900 hover:border-slate-600"
+      }`}
+    >
+      <ChipCore item={item} agentName={agentName} />
+      <span
+        className={`flex shrink-0 items-center gap-0.5 transition-opacity ${
+          selected
+            ? "opacity-100"
+            : "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"
+        }`}
+      >
+        <button
+          type="button"
+          onClick={(event) => {
+            event.stopPropagation();
+            onMoveStage(stageIndex, itemIndex, -1);
+          }}
+          onPointerDown={(event) => event.stopPropagation()}
+          disabled={stageIndex === 0}
+          title="Mover para a coluna anterior"
+          aria-label="Mover para a coluna anterior"
+          className="rounded p-0.5 text-slate-500 transition-colors hover:bg-slate-800 hover:text-slate-200 disabled:opacity-30"
+        >
+          <ChevronLeft className="h-3 w-3" aria-hidden />
+        </button>
+        <button
+          type="button"
+          onClick={(event) => {
+            event.stopPropagation();
+            onMoveStage(stageIndex, itemIndex, 1);
+          }}
+          onPointerDown={(event) => event.stopPropagation()}
+          title="Mover para a próxima coluna"
+          aria-label="Mover para a próxima coluna"
+          className="rounded p-0.5 text-slate-500 transition-colors hover:bg-slate-800 hover:text-slate-200"
+        >
+          <ChevronRight className="h-3 w-3" aria-hidden />
+        </button>
+        <button
+          type="button"
+          onClick={(event) => {
+            event.stopPropagation();
+            onRemove(item.stepKey);
+          }}
+          onPointerDown={(event) => event.stopPropagation()}
+          disabled={!canRemove}
+          title="Remover da etapa"
+          aria-label="Remover da etapa"
+          className="rounded p-0.5 text-slate-500 transition-colors hover:bg-rose-400/10 hover:text-rose-300 disabled:opacity-30"
+        >
+          <X className="h-3 w-3" aria-hidden />
+        </button>
+      </span>
+    </div>
+  );
+}
+
+// ------------------------------------------------------------- zona de soltura
+
+// Zona fina entre colunas (ou no fim): soltar aqui cria uma NOVA etapa
+// sequencial. Sutil "→" quando ociosa; vira alvo destacável durante o drag.
+function GapZone({ index, dragActive }: { index: number; dragActive: boolean }) {
+  const { setNodeRef, isOver } = useDroppable({ id: `gap:${index}` });
+  return (
+    <div
+      ref={setNodeRef}
+      aria-hidden
+      className={`flex w-7 shrink-0 select-none items-center justify-center rounded-md text-sm transition-colors ${
+        isOver
+          ? "bg-indigo-400/10 text-indigo-300"
+          : dragActive
+            ? "border border-dashed border-slate-700 text-slate-600"
+            : "text-slate-700"
+      }`}
+    >
+      {isOver ? <Plus className="h-4 w-4" /> : "→"}
+    </div>
+  );
+}
+
+// ------------------------------------------------------------ coluna (estágio)
+
+// Coluna estreita da banda: cabeçalho "Etapa N" (+ contagem de paralelo),
+// chips empilhados (SortableContext) e destaque ao receber um drag.
+function StageColumn({
+  stage,
+  stageIndex,
+  agents,
+  selectedKey,
+  canRemove,
+  onSelect,
+  onRemove,
+  onMoveStage,
+}: {
+  stage: WorkflowStage;
+  stageIndex: number;
+  agents: AgentConfig[];
+  selectedKey: string | null;
+  canRemove: boolean;
+  onSelect: (stepKey: string) => void;
+  onRemove: (stepKey: string) => void;
+  onMoveStage: MoveStageFn;
+}) {
+  const { setNodeRef, isOver } = useDroppable({ id: `stage:${stage.index}` });
+  return (
+    <div
+      ref={setNodeRef}
+      className={`flex min-h-24 w-44 shrink-0 flex-col rounded-lg border p-2 transition-colors ${
+        isOver ? "border-indigo-400/60 bg-indigo-400/5" : "border-slate-800 bg-slate-950/60"
+      }`}
+    >
+      <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+        Etapa {stageIndex + 1}
+        {stage.items.length > 1 && (
+          <span className="ml-1.5 normal-case tracking-normal text-slate-600">
+            {stage.items.length} em paralelo
+          </span>
+        )}
+      </p>
+      <SortableContext
+        items={stage.items.map((item) => item.stepKey)}
+        strategy={verticalListSortingStrategy}
+      >
+        <ul className="mt-1.5 flex flex-col gap-1.5">
+          {stage.items.map((item, itemIndex) => (
+            <li key={item.stepKey}>
+              <SortableGuideChip
+                item={item}
+                stageIndex={stageIndex}
+                itemIndex={itemIndex}
+                agents={agents}
+                selectedKey={selectedKey}
+                canRemove={canRemove}
+                onSelect={onSelect}
+                onRemove={onRemove}
+                onMoveStage={onMoveStage}
+              />
+            </li>
+          ))}
+        </ul>
+      </SortableContext>
+      {stage.items.length === 0 && (
+        <p className="mt-1.5 text-[10px] text-slate-600">solte um agente aqui</p>
+      )}
+    </div>
+  );
+}
+
+// -------------------------------------------------------------------- editor
+
 export function WorkflowEditor() {
   const snapshot = useOrqStore((s) => s.snapshot);
   const hydrate = useOrqStore((s) => s.hydrate);
@@ -63,21 +341,21 @@ export function WorkflowEditor() {
 
   // --- rascunho editável ---
   const [stages, setStages] = useState<WorkflowStage[] | null>(null);
-  const [name, setName] = useState("");
   const [loadedId, setLoadedId] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [saveErrors, setSaveErrors] = useState<string[]>([]);
-  const [dragSource, setDragSource] = useState<DragSource>(null);
-  const [dragOverStage, setDragOverStage] = useState<number | null>(null);
+  const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  const [activeItem, setActiveItem] = useState<WorkflowStageItem | null>(null);
+  const [agentPickerOpen, setAgentPickerOpen] = useState(false);
 
   // Hidrata o rascunho a cada NOVA versão padrão (id mudou); edições não
   // salvas da versão atual são preservadas (mesmo id).
   useEffect(() => {
     if (!defaultWorkflow || loadedId === defaultWorkflow.id) return;
     setStages(stepsToStages(defaultWorkflow.steps));
-    setName(defaultWorkflow.name);
     setLoadedId(defaultWorkflow.id);
     setSaveErrors([]);
+    setSelectedKey(null);
   }, [defaultWorkflow, loadedId]);
 
   const draftSteps = useMemo(() => (stages ? stagesToSteps(stages) : []), [stages]);
@@ -85,177 +363,287 @@ export function WorkflowEditor() {
   const dirty =
     defaultWorkflow !== undefined &&
     stages !== null &&
-    (name.trim() !== defaultWorkflow.name.trim() ||
-      !stepsEqual(draftSteps, defaultWorkflow.steps));
+    !stepsEqual(draftSteps, defaultWorkflow.steps);
+
+  const selectedItem = useMemo(() => {
+    if (!stages || !selectedKey) return null;
+    for (let index = 0; index < stages.length; index += 1) {
+      const stage = stages[index];
+      if (!stage) continue;
+      const item = stage.items.find((candidate) => candidate.stepKey === selectedKey);
+      if (item) return { stageIndex: index, item };
+    }
+    return null;
+  }, [stages, selectedKey]);
+
+  const agentNameFor = (agentId: string): string =>
+    agents.find((agent) => agent.id === agentId)?.name ?? (agentId || "agente");
 
   // --- mutações do rascunho ---
   const updateStages = (mutate: (draft: WorkflowStage[]) => void): void => {
     setStages((current) => {
       if (!current) return current;
-      const draft = current.map((stage) => ({ ...stage, items: [...stage.items] }));
+      const draft = cloneStages(current);
       mutate(draft);
       return draft;
     });
   };
 
-  const allKeysExcept = (excludeStepKey: string): string[] =>
-    (stages ?? [])
-      .flatMap((stage) => stage.items.map((item) => item.stepKey))
-      .filter((key) => key !== excludeStepKey);
+  const allKeys = (): string[] =>
+    (stages ?? []).flatMap((stage) => stage.items.map((item) => item.stepKey));
 
-  const newItem = (excludeStepKey?: string) => {
-    const agentId = agents[0]?.id ?? "";
-    return {
-      agentId,
-      label: "",
-      requiresApproval: false,
-      stepKey: generateStepKey(agentId, allKeysExcept(excludeStepKey ?? "")),
-    };
+  const newItem = (agentId: string): WorkflowStageItem => ({
+    agentId,
+    label: "",
+    requiresApproval: false,
+    stepKey: generateStepKey(agentId, allKeys()),
+  });
+
+  // Remove estágios vazios (mantendo ao menos um) e renumera.
+  const compactStages = (draft: WorkflowStage[]): WorkflowStage[] => {
+    const kept = draft.filter((stage) => stage.items.length > 0);
+    return renumber(kept.length > 0 ? kept : draft.slice(0, 1));
   };
 
   const addStage = (): void => {
+    const item = newItem(agents[0]?.id ?? "");
     updateStages((draft) => {
-      draft.push({ index: draft.length, items: [newItem()] });
+      draft.push({ index: draft.length, items: [item] });
     });
+    setSelectedKey(item.stepKey);
   };
 
-  const addParallel = (stageIndex: number): void => {
+  // "+ Agente": novo chip na coluna selecionada (ou na última, sem seleção).
+  const addAgentChip = (agentId: string): void => {
+    const item = newItem(agentId);
     updateStages((draft) => {
-      draft[stageIndex]?.items.push(newItem());
+      const fromIndex = selectedKey
+        ? draft.findIndex((stage) => stage.items.some((i) => i.stepKey === selectedKey))
+        : -1;
+      const target = draft[fromIndex >= 0 ? fromIndex : draft.length - 1];
+      target?.items.push(item);
     });
+    setSelectedKey(item.stepKey);
   };
 
-  const removeItem = (stageIndex: number, stepKey: string): void => {
+  const removeItem = (stepKey: string): void => {
     if (totalItems <= 1) return;
     updateStages((draft) => {
-      const stage = draft[stageIndex];
-      if (!stage) return;
-      stage.items = stage.items.filter((item) => item.stepKey !== stepKey);
-      // Remove estágios vazios, mantendo ao menos um estágio.
-      const withItems = draft.filter((item) => item.items.length > 0);
-      const next = withItems.length > 0 ? withItems : draft.slice(0, 1);
+      for (const stage of draft) {
+        stage.items = stage.items.filter((item) => item.stepKey !== stepKey);
+      }
+      const next = compactStages(draft);
       draft.length = 0;
-      draft.push(...renumber(next));
+      draft.push(...next);
+    });
+    if (selectedKey === stepKey) setSelectedKey(null);
+  };
+
+  const setLabel = (stepKey: string, label: string): void => {
+    updateStages((draft) => {
+      for (const stage of draft) {
+        const item = stage.items.find((candidate) => candidate.stepKey === stepKey);
+        if (item) item.label = label.slice(0, 60);
+      }
     });
   };
 
-  const setLabel = (stageIndex: number, stepKey: string, label: string): void => {
+  const toggleGate = (stepKey: string): void => {
     updateStages((draft) => {
-      const item = draft[stageIndex]?.items.find((candidate) => candidate.stepKey === stepKey);
-      if (item) item.label = label.slice(0, 60);
+      for (const stage of draft) {
+        const item = stage.items.find((candidate) => candidate.stepKey === stepKey);
+        if (item) item.requiresApproval = !item.requiresApproval;
+      }
     });
   };
 
-  const setAgent = (stageIndex: number, stepKey: string, agentId: string): void => {
+  // Move um chip para (toStage, toIndex); origem esvaziada é removida.
+  const moveItemTo = (stepKey: string, toStage: number, toIndex: number): void => {
     updateStages((draft) => {
-      const item = draft[stageIndex]?.items.find((candidate) => candidate.stepKey === stepKey);
-      if (!item) return;
-      item.agentId = agentId;
-      // Key acompanha o agente (dependências são regeneradas no save a
-      // partir dos estágios — trocar a key não quebra referências).
-      item.stepKey = generateStepKey(agentId, allKeysExcept(stepKey));
-    });
-  };
-
-  const toggleGate = (stageIndex: number, stepKey: string): void => {
-    updateStages((draft) => {
-      const item = draft[stageIndex]?.items.find((candidate) => candidate.stepKey === stepKey);
-      if (item) item.requiresApproval = !item.requiresApproval;
-    });
-  };
-
-  // Move um item para (toStage, toIndex); remove o estágio de origem se
-  // ficar vazio (mantendo ≥1 estágio).
-  const moveItem = (from: DragSource, toStage: number, toIndex: number): void => {
-    if (!from || !stages) return;
-    updateStages((draft) => {
-      const source = draft[from.stageIndex];
+      const fromIndex = draft.findIndex((stage) =>
+        stage.items.some((item) => item.stepKey === stepKey),
+      );
+      const from = fromIndex >= 0 ? draft[fromIndex] : undefined;
       const target = draft[toStage];
-      if (!source || !target) return;
-      const itemIndex = source.items.findIndex((item) => item.stepKey === from.stepKey);
-      if (itemIndex < 0) return;
-      const [item] = source.items.splice(itemIndex, 1);
+      if (!from || !target || fromIndex === toStage) return;
+      const itemIndex = from.items.findIndex((item) => item.stepKey === stepKey);
+      const [item] = from.items.splice(itemIndex, 1);
       if (!item) return;
-      let insertAt = toIndex;
-      if (from.stageIndex === toStage && itemIndex < toIndex) insertAt -= 1;
-      insertAt = Math.max(0, Math.min(insertAt, target.items.length));
+      // Cross-stage: o índice alvo é direto (a remoção saiu de OUTRO array).
+      const insertAt = Math.max(0, Math.min(toIndex, target.items.length));
       target.items.splice(insertAt, 0, item);
-      const withItems = draft.filter((stage) => stage.items.length > 0);
-      const next = withItems.length > 0 ? withItems : draft.slice(0, 1);
+      const next = compactStages(draft);
       draft.length = 0;
-      draft.push(...renumber(next));
+      draft.push(...next);
     });
   };
 
-  // Botões de acessibilidade: ←/→ movem entre estágios (→ no último cria um
-  // novo estágio no fim).
+  // Soltar sobre a coluna (padding, fora de um chip): vai para o fim da coluna.
+  const appendToStage = (stepKey: string, toStage: number): void => {
+    updateStages((draft) => {
+      const fromIndex = draft.findIndex((stage) =>
+        stage.items.some((item) => item.stepKey === stepKey),
+      );
+      const from = fromIndex >= 0 ? draft[fromIndex] : undefined;
+      const target = draft[toStage];
+      if (!from || !target || fromIndex === toStage) return;
+      const itemIndex = from.items.findIndex((item) => item.stepKey === stepKey);
+      const [item] = from.items.splice(itemIndex, 1);
+      if (!item) return;
+      target.items.push(item);
+      const next = compactStages(draft);
+      draft.length = 0;
+      draft.push(...next);
+    });
+  };
+
+  // Soltar sobre a zona entre colunas/fim: nova etapa sequencial com o chip.
+  // gapIndex k = posição antes da coluna original k (ou no fim, k = n); após
+  // remover a origem, o índice encolhe um quando a origem vinha antes do gap.
+  const insertAsNewStage = (stepKey: string, gapIndex: number): void => {
+    updateStages((draft) => {
+      const fromIndex = draft.findIndex((stage) =>
+        stage.items.some((item) => item.stepKey === stepKey),
+      );
+      const from = fromIndex >= 0 ? draft[fromIndex] : undefined;
+      if (!from) return;
+      const itemIndex = from.items.findIndex((item) => item.stepKey === stepKey);
+      const [item] = from.items.splice(itemIndex, 1);
+      if (!item) return;
+      const insertAt = Math.max(
+        0,
+        Math.min(gapIndex > fromIndex ? gapIndex - 1 : gapIndex, draft.length),
+      );
+      draft.splice(insertAt, 0, { index: 0, items: [item] });
+      const next = compactStages(draft);
+      draft.length = 0;
+      draft.push(...next);
+    });
+  };
+
+  // Após um drag concluído sobre chip/chips: limpa colunas vazias.
+  const cleanupEmptyStages = (): void => {
+    setStages((current) => {
+      if (!current) return current;
+      const kept = current.filter((stage) => stage.items.length > 0);
+      if (kept.length === current.length) return current;
+      return renumber(kept.length > 0 ? kept : current.slice(0, 1));
+    });
+  };
+
+  // Botões/setas ←/→: movem entre colunas (→ na última cria nova coluna no fim).
   const moveByButton = (stageIndex: number, itemIndex: number, direction: -1 | 1): void => {
     if (!stages) return;
-    const from: DragSource = {
-      stageIndex,
-      stepKey: stages[stageIndex]?.items[itemIndex]?.stepKey ?? "",
-    };
-    if (from.stepKey === "") return;
+    const stepKey = stages[stageIndex]?.items[itemIndex]?.stepKey;
+    if (!stepKey) return;
     if (direction === -1) {
       if (stageIndex === 0) return;
-      moveItem(from, stageIndex - 1, itemIndex);
+      moveItemTo(stepKey, stageIndex - 1, itemIndex);
       return;
     }
     if (stageIndex === stages.length - 1) {
       updateStages((draft) => {
         draft.push({ index: draft.length, items: [] });
       });
-      moveItem(from, stageIndex + 1, 0);
+      moveItemTo(stepKey, stageIndex + 1, 0);
       return;
     }
-    moveItem(from, stageIndex + 1, itemIndex);
+    moveItemTo(stepKey, stageIndex + 1, itemIndex);
   };
 
   const loadRecommended = (): void => {
     setStages(stepsToStages(RECOMMENDED_WORKFLOW_STEPS));
     setSaveErrors([]);
+    setSelectedKey(null);
   };
 
-  // --- drag & drop nativo ---
-  const onDragStart = (event: React.DragEvent, stageIndex: number, stepKey: string): void => {
-    setDragSource({ stageIndex, stepKey });
-    event.dataTransfer.setData("text/plain", stepKey);
-    event.dataTransfer.effectAllowed = "move";
+  const discard = (): void => {
+    if (!defaultWorkflow) return;
+    setStages(stepsToStages(defaultWorkflow.steps));
+    setSaveErrors([]);
+    setSelectedKey(null);
   };
 
-  const onDragEnd = (): void => {
-    setDragSource(null);
-    setDragOverStage(null);
-  };
+  // --- dnd-kit ---
+  const sensors = useSensors(
+    useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
+    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
+  );
 
-  const onStageDragOver = (event: React.DragEvent, stageIndex: number): void => {
-    if (!dragSource) return;
-    event.preventDefault();
-    event.dataTransfer.dropEffect = "move";
-    setDragOverStage(stageIndex);
-  };
+  function handleDragStart(event: DragStartEvent): void {
+    const id = String(event.active.id);
+    const item =
+      stages?.flatMap((stage) => stage.items).find((candidate) => candidate.stepKey === id) ??
+      null;
+    setActiveItem(item);
+  }
 
-  const onStageDrop = (event: React.DragEvent, stageIndex: number, itemIndex?: number): void => {
-    event.preventDefault();
-    event.stopPropagation();
-    if (!dragSource) return;
-    const target = stages?.[stageIndex];
-    const to = itemIndex ?? target?.items.length ?? stageIndex;
-    moveItem(dragSource, stageIndex, to);
-    setDragSource(null);
-    setDragOverStage(null);
-  };
+  // Move ao vivo durante o drag: sobre chip da MESMA coluna reordena (arrayMove);
+  // sobre chip de OUTRA coluna move para a posição do chip alvo. Zonas (stage:/
+  // gap:) são resolvidas no dragEnd.
+  function handleDragOver(event: DragOverEvent): void {
+    const { active, over } = event;
+    if (!over) return;
+    const activeId = String(active.id);
+    const overId = String(over.id);
+    if (overId.startsWith("stage:") || overId.startsWith("gap:")) return;
+    setStages((current) => {
+      if (!current) return current;
+      const fromIndex = current.findIndex((stage) =>
+        stage.items.some((item) => item.stepKey === activeId),
+      );
+      const toIndex = current.findIndex((stage) =>
+        stage.items.some((item) => item.stepKey === overId),
+      );
+      if (fromIndex < 0 || toIndex < 0) return current;
+      const draft = cloneStages(current);
+      const from = draft[fromIndex];
+      const to = draft[toIndex];
+      if (!from || !to) return current;
+      if (fromIndex === toIndex) {
+        const items = from.items;
+        const oldIndex = items.findIndex((item) => item.stepKey === activeId);
+        const newIndex = items.findIndex((item) => item.stepKey === overId);
+        if (oldIndex < 0 || newIndex < 0 || oldIndex === newIndex) return current;
+        from.items = arrayMove(items, oldIndex, newIndex);
+        return draft;
+      }
+      const oldIndex = from.items.findIndex((item) => item.stepKey === activeId);
+      if (oldIndex < 0) return current;
+      const [item] = from.items.splice(oldIndex, 1);
+      if (!item) return current;
+      const insertAt = to.items.findIndex((candidate) => candidate.stepKey === overId);
+      to.items.splice(insertAt < 0 ? to.items.length : insertAt, 0, item);
+      return draft;
+    });
+  }
+
+  function handleDragEnd(event: DragEndEvent): void {
+    const { active, over } = event;
+    setActiveItem(null);
+    if (!over) return;
+    const activeId = String(active.id);
+    const overId = String(over.id);
+    if (overId.startsWith("gap:")) {
+      insertAsNewStage(activeId, Number(overId.slice(4)));
+      return;
+    }
+    if (overId.startsWith("stage:")) {
+      appendToStage(activeId, Number(overId.slice(6)));
+      return;
+    }
+    // Sobre chip: o move já foi aplicado ao vivo — só limpa colunas vazias.
+    cleanupEmptyStages();
+  }
 
   // --- salvar (PUT local para extrair os issues do 400) ---
   const save = async (): Promise<void> => {
-    if (!stages || saving) return;
+    if (!stages || !defaultWorkflow || saving) return;
     setSaving(true);
     setSaveErrors([]);
     try {
-      const payload = {
-        ...(name.trim() === "" ? {} : { name: name.trim() }),
-        steps: stagesToSteps(stages),
-      };
+      // Nome preservado: o guia continua com o nome da versão padrão atual.
+      const payload = { name: defaultWorkflow.name, steps: stagesToSteps(stages) };
       const res = await fetch("/api/workflows/default", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
@@ -273,38 +661,165 @@ export function WorkflowEditor() {
             issue.path === "steps" ? issue.message : `${issue.path}: ${issue.message}`,
           ) ?? [body.error ?? `HTTP ${res.status}`];
         setSaveErrors(messages);
-        toast.error("não foi possível salvar o fluxo");
+        toast.error("não foi possível salvar o guia");
         return;
       }
-      toast.success("nova versão do fluxo salva");
+      toast.success("Guia atualizado");
       versions.refresh();
       await hydrate();
     } catch (err) {
       setSaveErrors([err instanceof Error ? err.message : String(err)]);
-      toast.error("não foi possível salvar o fluxo");
+      toast.error("não foi possível salvar o guia");
     } finally {
       setSaving(false);
     }
   };
 
   if (!defaultWorkflow || stages === null) {
-    return <p className="text-sm text-slate-400">carregando fluxo…</p>;
+    return <p className="text-sm text-slate-400">carregando guia…</p>;
   }
 
   return (
-    <div className="space-y-4">
-      {/* Nome + ações */}
-      <div className="flex flex-wrap items-end gap-2">
-        <label className="min-w-52 flex-1 text-xs text-slate-400">
-          Nome do fluxo
-          <input
-            value={name}
-            maxLength={80}
-            onChange={(event) => setName(event.target.value)}
-            className={`${INPUT_CLASS} mt-1`}
-            placeholder="Fluxo padrão"
-          />
-        </label>
+    <div className="space-y-3">
+      {/* Banda horizontal de etapas (colunas estreitas ligadas por →) */}
+      <DndContext
+        sensors={sensors}
+        collisionDetection={guideCollision}
+        onDragStart={handleDragStart}
+        onDragOver={handleDragOver}
+        onDragEnd={handleDragEnd}
+      >
+        <div className="flex items-stretch gap-1 overflow-x-auto pb-1">
+          {stages.map((stage, stageIndex) => (
+            <Fragment key={stage.index}>
+              {stageIndex > 0 && <GapZone index={stageIndex} dragActive={activeItem !== null} />}
+              <StageColumn
+                stage={stage}
+                stageIndex={stageIndex}
+                agents={agents}
+                selectedKey={selectedKey}
+                canRemove={totalItems > 1}
+                onSelect={setSelectedKey}
+                onRemove={removeItem}
+                onMoveStage={moveByButton}
+              />
+            </Fragment>
+          ))}
+          <GapZone index={stages.length} dragActive={activeItem !== null} />
+        </div>
+        <DragOverlay dropAnimation={null}>
+          {activeItem && (
+            <div className="flex w-40 items-center gap-1.5 rounded-md border border-indigo-400/50 bg-slate-900 px-2 py-1.5 shadow-xl">
+              <ChipCore item={activeItem} agentName={agentNameFor(activeItem.agentId)} />
+            </div>
+          )}
+        </DragOverlay>
+      </DndContext>
+
+      {/* Barra compacta do chip selecionado (objetivo + aprovação) */}
+      {selectedItem && (
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border border-slate-800 bg-slate-950/60 px-3 py-2">
+          <span className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+            Etapa {selectedItem.stageIndex + 1} ·{" "}
+            {agentNameFor(selectedItem.item.agentId)}
+          </span>
+          <label className="flex min-w-52 flex-1 items-center gap-2 text-[11px] text-slate-400">
+            Objetivo curto
+            <input
+              value={selectedItem.item.label ?? ""}
+              maxLength={60}
+              onChange={(event) => setLabel(selectedItem.item.stepKey, event.target.value)}
+              placeholder="ex.: revisar o escopo"
+              aria-label="Objetivo curto da etapa"
+              className={`${INPUT_CLASS} py-1 text-xs`}
+            />
+          </label>
+          <label className="flex items-center gap-1.5 text-[11px] text-slate-400">
+            <input
+              type="checkbox"
+              checked={selectedItem.item.requiresApproval}
+              onChange={() => toggleGate(selectedItem.item.stepKey)}
+              className="h-3.5 w-3.5 accent-amber-400"
+            />
+            Pedir aprovação antes
+          </label>
+        </div>
+      )}
+
+      {saveErrors.length > 0 && (
+        <Alert tone="danger">
+          <ul className="list-disc space-y-0.5 pl-4">
+            {saveErrors.map((message, index) => (
+              <li key={`${index}-${message}`}>{message}</li>
+            ))}
+          </ul>
+        </Alert>
+      )}
+
+      {/* Barra inferior de ações */}
+      <div className="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          onClick={addStage}
+          disabled={saving}
+          className={`${BTN_GHOST} inline-flex items-center gap-1`}
+        >
+          <Plus className="h-3.5 w-3.5" aria-hidden />
+          + Etapa
+        </button>
+        <div className="relative">
+          <button
+            type="button"
+            onClick={() => setAgentPickerOpen((value) => !value)}
+            disabled={saving}
+            aria-haspopup="listbox"
+            aria-expanded={agentPickerOpen}
+            className={`${BTN_GHOST} inline-flex items-center gap-1`}
+          >
+            <Plus className="h-3.5 w-3.5" aria-hidden />
+            + Agente
+          </button>
+          {agentPickerOpen && (
+            <>
+              <button
+                type="button"
+                aria-label="fechar seletor de agente"
+                tabIndex={-1}
+                onClick={() => setAgentPickerOpen(false)}
+                className="fixed inset-0 z-10 cursor-default"
+              />
+              <div
+                role="listbox"
+                aria-label="Escolher agente"
+                tabIndex={-1}
+                ref={(node) => node?.focus()}
+                onKeyDown={(event) => {
+                  if (event.key === "Escape") setAgentPickerOpen(false);
+                }}
+                className="absolute left-0 top-full z-20 mt-1 w-48 rounded-lg border border-slate-700 bg-slate-900 p-1 shadow-xl"
+              >
+                {agents.map((agent) => (
+                  <button
+                    key={agent.id}
+                    type="button"
+                    role="option"
+                    aria-selected={false}
+                    onClick={() => {
+                      addAgentChip(agent.id);
+                      setAgentPickerOpen(false);
+                    }}
+                    className="flex w-full items-center rounded-md px-2 py-1.5 text-left text-[11px] text-slate-200 hover:bg-slate-800"
+                  >
+                    {agent.name}
+                  </button>
+                ))}
+                {agents.length === 0 && (
+                  <p className="px-2 py-1.5 text-[11px] text-slate-500">nenhum agente cadastrado</p>
+                )}
+              </div>
+            </>
+          )}
+        </div>
         <button
           type="button"
           onClick={loadRecommended}
@@ -312,15 +827,10 @@ export function WorkflowEditor() {
           className={BTN_GHOST}
           title="Substitui o rascunho pelo preset de 8 etapas com 2 gates de aprovação"
         >
-          Usar fluxo recomendado
+          Usar recomendado
         </button>
-        <button
-          type="button"
-          onClick={addStage}
-          disabled={saving}
-          className={BTN_GHOST}
-        >
-          + Etapa
+        <button type="button" onClick={discard} disabled={saving || !dirty} className={BTN_GHOST}>
+          Descartar
         </button>
         <button
           type="button"
@@ -333,158 +843,16 @@ export function WorkflowEditor() {
               <Spinner /> salvando…
             </span>
           ) : (
-            "Salvar nova versão"
+            "Salvar guia"
           )}
         </button>
-        {!dirty && (
-          <span className="text-[11px] text-slate-500">sem alterações</span>
-        )}
+        {dirty && <span className="text-[11px] text-slate-500">Alterações não salvas</span>}
       </div>
 
-      {saveErrors.length > 0 && (
-        <Alert tone="danger">
-          <ul className="list-disc space-y-0.5 pl-4">
-            {saveErrors.map((message, index) => (
-              <li key={`${index}-${message}`}>{message}</li>
-            ))}
-          </ul>
-        </Alert>
-      )}
-
-      {/* Estágios */}
-      <ol className="space-y-2">
-        {stages.map((stage, stageIndex) => (
-          <li
-            key={stage.index}
-            onDragOver={(event) => onStageDragOver(event, stageIndex)}
-            onDragLeave={() => setDragOverStage((current) => (current === stageIndex ? null : current))}
-            onDrop={(event) => onStageDrop(event, stageIndex)}
-            className={`rounded-lg border p-2.5 transition-colors ${
-              dragOverStage === stageIndex && dragSource !== null
-                ? "border-indigo-400/60 bg-indigo-400/5"
-                : "border-slate-800 bg-slate-950/60"
-            }`}
-          >
-            <div className="flex items-center justify-between gap-2">
-              <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">
-                Estágio {stageIndex + 1}
-                {stage.items.length > 1 && (
-                  <span className="ml-1.5 normal-case tracking-normal text-slate-600">
-                    {stage.items.length} em paralelo
-                  </span>
-                )}
-              </p>
-              <button
-                type="button"
-                onClick={() => addParallel(stageIndex)}
-                disabled={saving}
-                className="text-[11px] text-slate-500 transition-colors hover:text-slate-300 disabled:opacity-40"
-              >
-                + paralelo
-              </button>
-            </div>
-
-            <ul className="mt-2 space-y-1.5">
-              {stage.items.map((item, itemIndex) => (
-                <li
-                  key={item.stepKey}
-                  onDragOver={(event) => {
-                    event.preventDefault();
-                    event.stopPropagation();
-                    if (dragSource) setDragOverStage(stageIndex);
-                  }}
-                  onDrop={(event) => onStageDrop(event, stageIndex, itemIndex)}
-                  className="rounded-md border border-slate-800 bg-slate-900 p-2"
-                >
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span
-                      draggable
-                      onDragStart={(event) => onDragStart(event, stageIndex, item.stepKey)}
-                      onDragEnd={onDragEnd}
-                      className="cursor-grab text-slate-600 hover:text-slate-400 active:cursor-grabbing"
-                      title="arrastar para reorganizar"
-                      aria-hidden
-                    >
-                      <GripVertical className="h-4 w-4" />
-                    </span>
-
-                    <input
-                      value={item.label ?? ""}
-                      maxLength={60}
-                      onChange={(event) => setLabel(stageIndex, item.stepKey, event.target.value)}
-                      placeholder="Rótulo da etapa (opcional)"
-                      aria-label={`Rótulo da etapa ${itemIndex + 1} do estágio ${stageIndex + 1}`}
-                      className={`${INPUT_CLASS} min-w-40 flex-1 py-1 text-xs`}
-                    />
-
-                    <select
-                      value={item.agentId}
-                      onChange={(event) => setAgent(stageIndex, item.stepKey, event.target.value)}
-                      aria-label={`Agente da etapa ${itemIndex + 1} do estágio ${stageIndex + 1}`}
-                      className="rounded-md border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-slate-100"
-                    >
-                      {!agents.some((agent) => agent.id === item.agentId) && item.agentId !== "" && (
-                        <option value={item.agentId}>{item.agentId} (não encontrado)</option>
-                      )}
-                      {agents.map((agent) => (
-                        <option key={agent.id} value={agent.id}>
-                          {agent.name}
-                        </option>
-                      ))}
-                    </select>
-
-                    <label className="flex items-center gap-1.5 text-[11px] text-slate-400">
-                      <input
-                        type="checkbox"
-                        checked={item.requiresApproval}
-                        onChange={() => toggleGate(stageIndex, item.stepKey)}
-                        className="h-3.5 w-3.5 accent-amber-400"
-                      />
-                      exige aprovação
-                    </label>
-
-                    <div className="flex items-center gap-1">
-                      <button
-                        type="button"
-                        onClick={() => moveByButton(stageIndex, itemIndex, -1)}
-                        disabled={saving || stageIndex === 0}
-                        aria-label="Mover etapa para o estágio anterior"
-                        className="rounded border border-slate-700 px-1.5 py-0.5 text-[11px] text-slate-400 transition-colors hover:bg-slate-800 hover:text-slate-200 disabled:opacity-30"
-                      >
-                        ←
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => moveByButton(stageIndex, itemIndex, 1)}
-                        disabled={saving}
-                        aria-label="Mover etapa para o próximo estágio"
-                        className="rounded border border-slate-700 px-1.5 py-0.5 text-[11px] text-slate-400 transition-colors hover:bg-slate-800 hover:text-slate-200 disabled:opacity-30"
-                      >
-                        →
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => removeItem(stageIndex, item.stepKey)}
-                        disabled={saving || totalItems <= 1}
-                        aria-label="Remover etapa"
-                        className="rounded border border-slate-700 px-1.5 py-0.5 text-slate-500 transition-colors hover:border-rose-400/40 hover:text-rose-300 disabled:opacity-30"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
-                  </div>
-                </li>
-              ))}
-            </ul>
-          </li>
-        ))}
-      </ol>
-
       <p className="text-[11px] leading-relaxed text-slate-500">
-        Estágios rodam em sequência; etapas do mesmo estágio rodam em paralelo. Etapas
-        com “exige aprovação” param o fluxo até sua decisão. Arraste pela alça ou use
-        ←/→ para reposicionar. Salvar cria uma nova versão — demandas em andamento
-        mantêm o fluxo original.
+        Colunas rodam em sequência; agentes na mesma coluna rodam em paralelo. Etapas com
+        “Pedir aprovação antes” param o fluxo até a sua decisão. Salvar cria uma nova versão —
+        demandas em andamento mantêm o guia original.
       </p>
 
       {/* Histórico de versões (somente leitura) */}
