@@ -18,6 +18,12 @@ export class EventBus {
     "chat.delta",
     "chat.reasoning",
     "chat.activity",
+    // Interações ao vivo (permissões + perguntas): estado volátil re-derivável
+    // dos frames + GETs de listagem (hidratação via GET /api/state).
+    "interaction.permission.asked",
+    "interaction.permission.resolved",
+    "interaction.form.created",
+    "interaction.form.resolved",
   ]);
 
   publish(event: SseEvent): void {

@@ -3,6 +3,10 @@ import type {
   AgentState,
   ChatActivityItem,
   ChatMessage,
+  FormReplyInput,
+  PermissionReplyInput,
+  PermissionRequest,
+  QuestionForm,
   SubagentInfo,
   Task,
   TaskStatus,
@@ -28,7 +32,7 @@ import {
 } from "../db/tasks.js";
 import { getWorkflowById } from "../db/workflows.js";
 import { defaultPortablePath, getMemoryVaultPath } from "../db/settings.js";
-import type { SidecarEventFrame } from "../opencode/OpencodeAdapter.js";
+import type { SidecarEventFrame, SidecarHttpError } from "../opencode/OpencodeAdapter.js";
 import type { OpencodeAdapter } from "../opencode/OpencodeAdapter.js";
 import { getAgentWaiting, setAgentWaiting, type AgentWaitingState } from "../services/agentWaiting.js";
 import { COMPACTION_MARKER, NEW_SESSION_MARKER } from "../services/contextUsage.js";
@@ -36,6 +40,7 @@ import type { SidecarManager } from "../sidecar/SidecarManager.js";
 import type { EventBus } from "../services/EventBus.js";
 import type { SidecarEventBridge } from "../services/SidecarEventBridge.js";
 import { SubagentTracker } from "./subagentTracker.js";
+import { InteractionTracker, resolveEffectiveWaitingState } from "./interactionTracker.js";
 import { applyToolFrame, extractTurnActivities } from "./chatActivity.js";
 import {
   extractTurnDetails,
@@ -48,7 +53,6 @@ import {
   formatApprovalMessage,
   formatDependencyMessage,
   formatQueueMessage,
-  formatSubagentMessage,
 } from "./waitingMessages.js";
 
 // Fila persistente do orquestrador:
@@ -68,6 +72,11 @@ const ACTIVE_POLL_MS = 150;
 const ACTIVE_GUARD_MS = 30_000; // espera o turno aparecer como running antes do /wait
 
 type RunKind = "task" | "chat";
+
+// Resultado das rotas de resposta de interações (permissão/pergunta): ok ou
+// falha com status HTTP pronto para a rota repassar (404 posse/demanda morta,
+// 409 motor offline, recusa do motor mapeada por motorErrorStatus).
+export type InteractionReplyResult = { ok: true } | { ok: false; status: number; error: string };
 
 type ActiveRun = {
   key: string; // taskId ou id da mensagem de chat
@@ -135,6 +144,10 @@ export class Scheduler {
   private readonly lastEmitted = new Map<string, string>();
   // Subagentes (sessões filhas por parentID) das sessões ativas.
   private readonly subagents = new SubagentTracker();
+  // Interações ao vivo (permissões + perguntas do motor) por agente: estado +
+  // regras puras em scheduler/interactionTracker.ts (o Scheduler só faz o
+  // wiring de frames/rotas/espera).
+  private readonly interactions = new InteractionTracker();
 
   private timer: ReturnType<typeof setInterval> | null = null;
   private ticking = false;
@@ -397,6 +410,9 @@ export class Scheduler {
       this.releaseRun(run);
       // Fim de turno: descarta subagentes rastreados e limpa espera/mensagem.
       this.subagents.clear(run.sessionId);
+      // Interações pendentes do agente (incl. sessões FILHAS) morrem com o
+      // turno: limpa o tracker e emite interaction.*.resolved por item.
+      this.clearInteractions(run.agentId);
       // Só limpa o estado do agente se NENHUM turno novo começou para ele: o
       // abort libera o semáforo na hora e o próximo tick pode ter iniciado um
       // run novo (sem esta guarda, o estado "idle" sobrescreveria o "thinking").
@@ -544,6 +560,9 @@ export class Scheduler {
       this.releaseRun(run);
       // Fim de turno: descarta subagentes rastreados e limpa espera/mensagem.
       this.subagents.clear(run.sessionId);
+      // Interações pendentes do agente (incl. sessões FILHAS) morrem com o
+      // turno: limpa o tracker e emite interaction.*.resolved por item.
+      this.clearInteractions(run.agentId);
       this.setAgentState(run.agentId, finalState, null, null);
     }
   }
@@ -648,6 +667,12 @@ export class Scheduler {
     if (parentSessionId) this.refreshSubagentWaiting(parentSessionId);
 
     const data = frame.data ?? {};
+
+    // Interações ao vivo (permissões + perguntas do motor): frame do agente OU
+    // de sessão FILHA (subagente). Tratado antes do lookup de run — o payload
+    // de form.created não traz sessionID no topo (vem em data.form).
+    if (this.handleInteractionFrame(frame)) return;
+
     const sessionId = typeof data.sessionID === "string" ? data.sessionID : undefined;
     const run = sessionId ? this.runsBySession.get(sessionId) : undefined;
     if (!run) return;
@@ -706,6 +731,107 @@ export class Scheduler {
     }
   }
 
+  // Frames de interação do motor (contrato v2.6.7): permission.asked/
+  // permission.replied e form.created/form.replied/form.cancelled. Devolve
+  // true quando o tipo é de interação (frame consumido — onFrame não segue
+  // para os badges de estado).
+  private handleInteractionFrame(frame: SidecarEventFrame): boolean {
+    const type = frame.type;
+    if (
+      type !== "permission.asked" &&
+      type !== "permission.replied" &&
+      type !== "form.created" &&
+      type !== "form.replied" &&
+      type !== "form.cancelled"
+    ) {
+      return false;
+    }
+
+    const data = frame.data ?? {};
+    // SessionID do frame: form.created aninha em data.form.{sessionID}; os
+    // demais trazem no topo do data.
+    const nested =
+      data.form && typeof data.form === "object" ? (data.form as Record<string, unknown>) : undefined;
+    const frameSessionId =
+      typeof data.sessionID === "string"
+        ? data.sessionID
+        : nested && typeof nested.sessionID === "string"
+          ? nested.sessionID
+          : undefined;
+    if (!frameSessionId) return true; // malformado: consome e ignora
+
+    // Dono do frame: run da própria sessão OU run da sessão PAI (frame de um
+    // subagente). Sem dono rastreado, a interação não tem agente no app.
+    const ownerSessionId = this.runsBySession.has(frameSessionId)
+      ? frameSessionId
+      : this.subagents.resolveParentSessionId(frameSessionId);
+    if (!ownerSessionId) return true;
+    const run = this.runsBySession.get(ownerSessionId);
+    if (!run) return true; // dono não é run ativo do app: ignora
+    const fromSubagent = ownerSessionId !== frameSessionId;
+
+    switch (type) {
+      case "permission.asked": {
+        const request = toPermissionRequest(data, run, fromSubagent);
+        if (!request) return true;
+        this.interactions.addPermission(run.agentId, request);
+        this.deps.bus.publish({
+          type: "interaction.permission.asked",
+          payload: { agentId: run.agentId, request },
+        });
+        this.refreshActiveWaiting(run);
+        return true;
+      }
+      case "permission.replied": {
+        const requestId = typeof data.requestID === "string" ? data.requestID : "";
+        if (requestId) this.resolvePermissionFrame(requestId);
+        return true;
+      }
+      case "form.created": {
+        const question = toQuestionForm(nested, run, fromSubagent);
+        if (!question) return true;
+        this.interactions.addForm(run.agentId, question);
+        this.deps.bus.publish({
+          type: "interaction.form.created",
+          payload: { agentId: run.agentId, form: question },
+        });
+        this.refreshActiveWaiting(run);
+        return true;
+      }
+      case "form.replied":
+      case "form.cancelled": {
+        const formId = typeof data.id === "string" ? data.id : "";
+        if (formId) this.resolveFormFrame(formId);
+        return true;
+      }
+    }
+    return true;
+  }
+
+  // permission.replied (frame do motor): remove do tracker, emite resolved e
+  // recalcula a espera. Idempotente: item já removido (a resposta veio pela
+  // rota do app antes do frame chegar) -> no-op.
+  private resolvePermissionFrame(requestId: string): void {
+    const removed = this.interactions.removePermission(requestId);
+    if (!removed) return;
+    this.deps.bus.publish({
+      type: "interaction.permission.resolved",
+      payload: { agentId: removed.agentId, requestId },
+    });
+    this.refreshWaitingForAgent(removed.agentId);
+  }
+
+  // form.replied / form.cancelled: mesma idempotência do resolved de permissão.
+  private resolveFormFrame(formId: string): void {
+    const removed = this.interactions.removeForm(formId);
+    if (!removed) return;
+    this.deps.bus.publish({
+      type: "interaction.form.resolved",
+      payload: { agentId: removed.agentId, formId },
+    });
+    this.refreshWaitingForAgent(removed.agentId);
+  }
+
   // Atividade ao vivo de tool calls: aplica o frame ao item corrente do run e
   // publica chat.activity quando há mudança. Frames sem id ou que não alteram
   // o ciclo de vida (progress/durable/input.ended) são ignorados. O item já
@@ -726,23 +852,55 @@ export class Scheduler {
 
   // ----------------------------------------------------------- waiting ----
 
-  // Espera 'subagent' do pai: filhos em execução -> mensagem contada; nenhum
-  // em execução -> limpa e restaura a mensagem-base do turno.
+  // Espera do pai após frame de subagente: recalcula com a prioridade efetiva
+  // (permissão > pergunta > subagente > base — interactionTracker.ts).
   private refreshSubagentWaiting(parentSessionId: string): void {
     const run = this.runsBySession.get(parentSessionId);
     if (!run) return; // pai não é run ativa do app: tracker guarda, UI não consome
-    const running = this.subagents.runningCount(parentSessionId);
-    if (running > 0) {
-      const message = formatSubagentMessage(running);
-      if (message) {
-        this.updateAgentStatus(run.agentId, {
-          waiting: { reason: "subagent", forAgentId: null, taskId: null, message },
-        });
-      }
-      return;
+    this.refreshActiveWaiting(run);
+  }
+
+  // Recalcula a espera efetiva do run ATIVO a partir do estado vivo (tracker
+  // de interações + subagentes) — regra pura em interactionTracker.ts.
+  // baseState null: em turno ativo a espera só vem de interações/subagentes
+  // (o início do turno limpou fila/dependência/aprovação e o reconcile pula
+  // agentes ocupados). updateAgentStatus deduplica: espera inalterada não
+  // reemite agent.state.
+  private refreshActiveWaiting(run: ActiveRun): void {
+    const effective = resolveEffectiveWaitingState({
+      permissions: this.interactions.listPermissions(run.agentId),
+      forms: this.interactions.listForms(run.agentId),
+      runningSubagentsCount: this.subagents.runningCount(run.sessionId),
+      baseState: null,
+    });
+    this.updateAgentStatus(run.agentId, { waiting: effective.waiting });
+  }
+
+  // Idem para o dono de um resolved (frame ou rota): só recalcula se o agente
+  // ainda tem turno ativo. Fora de turno a espera é derivada do banco pelo
+  // reconcile (approval/dependency/queue) — interações NÃO a sobrescrevem.
+  private refreshWaitingForAgent(agentId: string): void {
+    const run = [...this.runsByKey.values()].find((r) => r.agentId === agentId);
+    if (!run) return;
+    this.refreshActiveWaiting(run);
+  }
+
+  // Limpa TODAS as interações do agente (incl. itens de sessões FILHAS) e emite
+  // interaction.*.resolved por item. Idempotente: tracker vazio -> nada a
+  // emitir. Chamado no fim de turno (finish*).
+  private clearInteractions(agentId: string): void {
+    const { permissions, forms } = this.interactions.clearAgent(agentId);
+    for (const request of permissions) {
+      this.deps.bus.publish({
+        type: "interaction.permission.resolved",
+        payload: { agentId, requestId: request.id },
+      });
     }
-    if (getAgentWaiting(run.agentId)?.reason === "subagent") {
-      this.updateAgentStatus(run.agentId, { stateMessage: run.baseMessage, waiting: null });
+    for (const question of forms) {
+      this.deps.bus.publish({
+        type: "interaction.form.resolved",
+        payload: { agentId, formId: question.id },
+      });
     }
   }
 
@@ -1115,6 +1273,123 @@ export class Scheduler {
     return [];
   }
 
+  // ---------------------------------------------------------- interações ----
+
+  // Interações pendentes de um agente (hidratação do GET /api/agents/:id/chat
+  // + base dos cards de interação da UI).
+  listPendingInteractions(agentId: string): {
+    permissions: PermissionRequest[];
+    forms: QuestionForm[];
+  } {
+    return {
+      permissions: this.interactions.listPermissions(agentId),
+      forms: this.interactions.listForms(agentId),
+    };
+  }
+
+  // Interações pendentes de TODOS os agentes — formato do snapshot
+  // (GET /api/state / state.snapshot): pendingPermissions/pendingForms por
+  // agentId. Getter consumido por db/state.ts (buildStateSnapshot).
+  listAllPendingInteractions(): {
+    pendingPermissions: Record<string, PermissionRequest[]>;
+    pendingForms: Record<string, QuestionForm[]>;
+  } {
+    return {
+      pendingPermissions: this.interactions.listAllPermissionsByAgent(),
+      pendingForms: this.interactions.listAllFormsByAgent(),
+    };
+  }
+
+  // Responde uma demanda de permissão (POST /api/agents/:id/permissions/
+  // :requestId/reply). Posse validada no tracker (404 se ausente ou de outro
+  // agente); sessionId/directory AUTORITATIVOS do tracker — o sessionId
+  // opcional do input não desvia o alvo. 204 do motor -> remove do tracker,
+  // emite resolved e recalcula a espera. 404 do motor (demanda já morta) ->
+  // limpeza idempotente + 404 limpo (nunca 500). Sem adapter -> 409.
+  async replyPermission(
+    agentId: string,
+    requestId: string,
+    input: PermissionReplyInput,
+  ): Promise<InteractionReplyResult> {
+    const request = this.interactions.findPermission(requestId);
+    if (!request || request.agentId !== agentId) {
+      return {
+        ok: false,
+        status: 404,
+        error: `permissão '${requestId}' não está pendente para '${agentId}'`,
+      };
+    }
+    const adapter = this.deps.sidecar.getAdapter();
+    if (!adapter) {
+      return { ok: false, status: 409, error: "motor indisponível — a permissão continua pendente" };
+    }
+    try {
+      await adapter.replyPermission(
+        request.sessionId,
+        requestId,
+        input.decision,
+        input.message,
+        request.directory ?? undefined,
+      );
+    } catch (error) {
+      if ((error as SidecarHttpError)?.status === 404) {
+        // Motor já não conhece a demanda: limpeza idempotente + resolved.
+        this.resolvePermissionFrame(requestId);
+        return {
+          ok: false,
+          status: 404,
+          error: `permissão '${requestId}' já não está pendente no motor`,
+        };
+      }
+      return { ok: false, status: motorErrorStatus(error), error: String(error) };
+    }
+    this.resolvePermissionFrame(requestId);
+    return { ok: true };
+  }
+
+  // Responde uma pergunta (POST /api/agents/:id/forms/:formId/reply). Mesma
+  // semântica de posse/idempotência de replyPermission; recusa do motor
+  // (400 InvalidRequestError) passa como 400 para a rota.
+  async replyForm(
+    agentId: string,
+    formId: string,
+    input: FormReplyInput,
+  ): Promise<InteractionReplyResult> {
+    const question = this.interactions.findForm(formId);
+    if (!question || question.agentId !== agentId) {
+      return {
+        ok: false,
+        status: 404,
+        error: `pergunta '${formId}' não está pendente para '${agentId}'`,
+      };
+    }
+    const adapter = this.deps.sidecar.getAdapter();
+    if (!adapter) {
+      return { ok: false, status: 409, error: "motor indisponível — a pergunta continua pendente" };
+    }
+    try {
+      await adapter.replyForm(
+        question.sessionId,
+        formId,
+        input.answer,
+        question.directory ?? undefined,
+      );
+    } catch (error) {
+      if ((error as SidecarHttpError)?.status === 404) {
+        // Motor já não conhece a pergunta: limpeza idempotente + resolved.
+        this.resolveFormFrame(formId);
+        return {
+          ok: false,
+          status: 404,
+          error: `pergunta '${formId}' já não está pendente no motor`,
+        };
+      }
+      return { ok: false, status: motorErrorStatus(error), error: String(error) };
+    }
+    this.resolveFormFrame(formId);
+    return { ok: true };
+  }
+
   // Prompt da task: demanda + resultados upstream + feedback de rework +
   // instrução de memória APENAS para agentes com canWriteMemory.
   private buildTaskPrompt(task: Task): string {
@@ -1164,6 +1439,76 @@ export class Scheduler {
 
 function truncate(text: string, max: number): string {
   return text.length > max ? `${text.slice(0, max)}…` : text;
+}
+
+// Status HTTP a devolver quando o motor recusa a resposta de interação: 4xx
+// passa (ex.: 400 InvalidRequestError = payload recusado); 5xx/transporte ->
+// 502 (o app é o intermediário, não a origem do erro).
+function motorErrorStatus(error: unknown): number {
+  const status = (error as SidecarHttpError)?.status;
+  if (typeof status === "number" && status >= 400 && status < 500) return status;
+  return 502;
+}
+
+// Frame permission.asked -> PermissionRequest do app. sessionId é a sessão que
+// pediu (dona ou FILHA — alvo do reply no motor); agentId/directory vêm do run
+// DONO. Malformado (sem id/sessionID) -> null (frame consumido e ignorado).
+function toPermissionRequest(
+  data: Record<string, unknown>,
+  run: { agentId: string; directory: string },
+  fromSubagent: boolean,
+): PermissionRequest | null {
+  const id = typeof data.id === "string" ? data.id : "";
+  const sessionId = typeof data.sessionID === "string" ? data.sessionID : "";
+  if (!id || !sessionId) return null;
+  return {
+    id,
+    sessionId,
+    agentId: run.agentId,
+    fromSubagent,
+    action: typeof data.action === "string" ? data.action : "",
+    resources: readStringArray(data.resources),
+    save: readStringArray(data.save),
+    message: typeof data.message === "string" ? data.message : null,
+    directory: run.directory,
+  };
+}
+
+// Frame form.created (data.form) -> QuestionForm do app. Mesma atribuição de
+// dono do tracker (agentId/directory do run; sessionId do formulário). Campos
+// seguem Form.Field do motor (o schema shared tem fallback solto para tipos
+// desconhecidos) — aqui só se transporte, sem revalidar.
+function toQuestionForm(
+  form: Record<string, unknown> | undefined,
+  run: { agentId: string; directory: string },
+  fromSubagent: boolean,
+): QuestionForm | null {
+  if (!form) return null;
+  const id = typeof form.id === "string" ? form.id : "";
+  const sessionId = typeof form.sessionID === "string" ? form.sessionID : "";
+  if (!id || !sessionId) return null;
+  return {
+    id,
+    sessionId,
+    agentId: run.agentId,
+    fromSubagent,
+    title: typeof form.title === "string" ? form.title : "",
+    fields: readFormFields(form.fields),
+    directory: run.directory,
+  };
+}
+
+function readStringArray(value: unknown): string[] {
+  return Array.isArray(value)
+    ? value.filter((item): item is string => typeof item === "string")
+    : [];
+}
+
+function readFormFields(fields: unknown): QuestionForm["fields"] {
+  if (!Array.isArray(fields)) return [];
+  return fields.filter(
+    (field): field is Record<string, unknown> => Boolean(field) && typeof field === "object",
+  ) as QuestionForm["fields"];
 }
 
 // Espera pela fila (ms): da criação da mensagem de chat até o início do turno.

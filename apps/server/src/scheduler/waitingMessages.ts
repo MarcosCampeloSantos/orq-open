@@ -27,3 +27,17 @@ export function formatSubagentMessage(count: number): string | null {
   if (count <= 0) return null;
   return count === 1 ? "aguardando 1 subagente" : `aguardando ${count} subagente(s)`;
 }
+
+// Permissão pendente: action do motor (ex.: "edit", "read") + resumo curto do
+// primeiro recurso (alvo da permissão — ex.: caminho de arquivo). action
+// vazia (frame malformado) cai no texto simples.
+export function formatPermissionMessage(action: string, resource: string | null): string {
+  if (!action) return "aguardando sua permissão";
+  const target = resource ? ` (${action} ${resource})` : ` (${action})`;
+  return `aguardando sua permissão${target}`;
+}
+
+// Pergunta pendente (formulário): título curto do formulário quando existir.
+export function formatQuestionMessage(title: string | null): string {
+  return title ? `aguardando sua resposta — ${title}` : "aguardando sua resposta";
+}

@@ -6,6 +6,7 @@ import { registerChatRoutes } from "./api/chat.js";
 import { registerDemandRoutes } from "./api/demands.js";
 import { registerEventRoutes } from "./api/events.js";
 import { registerModelRoutes } from "./api/models.js";
+import { registerPermissionRoutes } from "./api/permissions.js";
 import { registerProviderRoutes } from "./api/providers.js";
 import { registerSettingsRoutes } from "./api/settings.js";
 import { registerSidecarRoutes } from "./api/sidecar.js";
@@ -93,14 +94,15 @@ const orchestrator = new Orchestrator({
   },
 });
 
-registerStateRoutes(server, sidecar);
+registerStateRoutes(server, sidecar, scheduler);
 registerSettingsRoutes(server, sidecar);
 registerAgentRoutes(server, sidecar);
 registerModelRoutes(server);
 registerProviderRoutes(server);
 registerSidecarRoutes(server, sidecar);
-registerEventRoutes(server, bus);
+registerEventRoutes(server, bus, scheduler);
 registerChatRoutes(server, scheduler);
+registerPermissionRoutes(server, sidecar);
 registerDemandRoutes(server, orchestrator);
 registerTaskRoutes(server, orchestrator);
 registerWorkflowRoutes(server);

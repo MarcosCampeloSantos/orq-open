@@ -5,6 +5,7 @@ import {
   chatActivitySchema,
   waitingReasonSchema,
 } from "./agents.js";
+import { permissionRequestSchema, questionFormSchema } from "./interactions.js";
 import { providerPublicSchema } from "./providers.js";
 import { appSettingsSchema } from "./settings.js";
 import { demandSchema, taskSchema, taskStatusSchema, workflowSchema } from "./workflow.js";
@@ -20,6 +21,12 @@ export const appStateSnapshotSchema = z.object({
   tasks: z.array(taskSchema),
   // Configurações do app (cofre Obsidian + regras gerais) — checagem passiva.
   settings: appSettingsSchema,
+  // Interações ao vivo (memória do scheduler — interactionTracker.ts):
+  // permissões e perguntas pendentes POR agentId. Não persistidas: após
+  // restart são re-derivadas dos frames SSE + GET /api/permission/request e
+  // /api/form (hidratação real via GET /api/state + state.snapshot).
+  pendingPermissions: z.record(z.string(), z.array(permissionRequestSchema)),
+  pendingForms: z.record(z.string(), z.array(questionFormSchema)),
 });
 export type AppStateSnapshot = z.infer<typeof appStateSnapshotSchema>;
 
@@ -79,6 +86,38 @@ export const sseEventSchema = z.discriminatedUnion("type", [
     payload: z.object({
       agentId: z.string(),
       activity: chatActivitySchema,
+    }),
+  }),
+  // Interações ao vivo (permissões + perguntas do motor): asked/created trazem
+  // o item completo; resolved traz só o id (a UI remove o card). Não
+  // persistidos — estado vivo re-derivável (ver pendingPermissions/
+  // pendingForms do snapshot).
+  z.object({
+    type: z.literal("interaction.permission.asked"),
+    payload: z.object({
+      agentId: z.string(),
+      request: permissionRequestSchema,
+    }),
+  }),
+  z.object({
+    type: z.literal("interaction.permission.resolved"),
+    payload: z.object({
+      agentId: z.string(),
+      requestId: z.string(),
+    }),
+  }),
+  z.object({
+    type: z.literal("interaction.form.created"),
+    payload: z.object({
+      agentId: z.string(),
+      form: questionFormSchema,
+    }),
+  }),
+  z.object({
+    type: z.literal("interaction.form.resolved"),
+    payload: z.object({
+      agentId: z.string(),
+      formId: z.string(),
     }),
   }),
   z.object({

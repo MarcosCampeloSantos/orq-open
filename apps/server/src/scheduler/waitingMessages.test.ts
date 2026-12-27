@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import {
   formatApprovalMessage,
   formatDependencyMessage,
+  formatPermissionMessage,
+  formatQuestionMessage,
   formatQueueMessage,
   formatSubagentMessage,
 } from "./waitingMessages.js";
@@ -31,4 +33,18 @@ test("subagentes: contagem e singular/plural (0 = sem espera)", () => {
   assert.equal(formatSubagentMessage(1), "aguardando 1 subagente");
   assert.equal(formatSubagentMessage(2), "aguardando 2 subagente(s)");
   assert.equal(formatSubagentMessage(7), "aguardando 7 subagente(s)");
+});
+
+test("permissão: action + primeiro recurso (ou text simples)", () => {
+  assert.equal(
+    formatPermissionMessage("read", "src/index.ts"),
+    "aguardando sua permissão (read src/index.ts)",
+  );
+  assert.equal(formatPermissionMessage("edit", null), "aguardando sua permissão (edit)");
+  assert.equal(formatPermissionMessage("", null), "aguardando sua permissão");
+});
+
+test("pergunta: título opcional", () => {
+  assert.equal(formatQuestionMessage("Qual ambiente?"), "aguardando sua resposta — Qual ambiente?");
+  assert.equal(formatQuestionMessage(null), "aguardando sua resposta");
 });

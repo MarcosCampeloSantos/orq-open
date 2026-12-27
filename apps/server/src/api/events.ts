@@ -1,6 +1,7 @@
 import type { SseEvent } from "@orq-open/shared";
 import type { FastifyInstance } from "fastify";
 import { buildStateSnapshot } from "../db/state.js";
+import type { Scheduler } from "../scheduler/Scheduler.js";
 import type { EventBus } from "../services/EventBus.js";
 
 const HEARTBEAT_MS = 15_000;
@@ -9,7 +10,11 @@ const HEARTBEAT_MS = 15_000;
 // - Escreve direto em reply.raw (hijack): Fastify não tenta gerenciar a resposta.
 // - state.snapshot inicial + fan-out do EventBus + heartbeat ":" a cada 15s.
 // - Cleanup no close do request (unsubscribe + clearInterval + end).
-export function registerEventRoutes(app: FastifyInstance, bus: EventBus): void {
+export function registerEventRoutes(
+  app: FastifyInstance,
+  bus: EventBus,
+  scheduler: Scheduler,
+): void {
   app.get("/api/events", async (request, reply) => {
     reply.hijack();
     const raw = reply.raw;
@@ -28,8 +33,12 @@ export function registerEventRoutes(app: FastifyInstance, bus: EventBus): void {
       raw.write(`data: ${JSON.stringify(event)}\n\n`);
     };
 
-    // Snapshot inicial: cliente hidrata sem second round-trip.
-    send({ type: "state.snapshot", payload: await buildStateSnapshot() });
+    // Snapshot inicial: cliente hidrata sem second round-trip (inclui
+    // pendingPermissions/pendingForms ao vivo do scheduler).
+    send({
+      type: "state.snapshot",
+      payload: await buildStateSnapshot(() => scheduler.listAllPendingInteractions()),
+    });
 
     const unsubscribe = bus.addClient(send);
     const heartbeat = setInterval(() => {

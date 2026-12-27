@@ -1,4 +1,8 @@
-import { chatInputSchema } from "@orq-open/shared";
+import {
+  chatInputSchema,
+  formReplyInputSchema,
+  permissionReplyInputSchema,
+} from "@orq-open/shared";
 import type { FastifyInstance, FastifyReply } from "fastify";
 import { getAgentById } from "../db/agents.js";
 import { createUserChatMessage, listChatMessages } from "../db/chat.js";
@@ -40,7 +44,8 @@ function resolveContextLimit(providerId: string | null, modelId: string | null):
 // - GET  /api/agents/:id/chat      -> histórico persistido (chat_messages) +
 //   estado vivo do agente + subagentes rastreados (hidratação do drawer) +
 //   uso de contexto da barra (Fase 3: tokens do último turno após o último
-//   marcador "— Nova sessão —" vs limite do modelo).
+//   marcador "— Nova sessão —" vs limite do modelo) + interações ao vivo
+//   pendentes do agente (pendingPermissions/pendingForms — interactionTracker).
 // - POST /api/agents/:id/chat      -> enfileira mensagem manual (prioridade 1);
 //   agente inválido (desabilitado/sem provider/modelo/provider off) -> 409 com
 //   mensagem clara e NADA persistido.
@@ -49,6 +54,10 @@ function resolveContextLimit(providerId: string | null, modelId: string | null):
 //   preservado + marcador "— Nova sessão —" + rotação do activeSessionId (o
 //   próximo turno cria sessão limpa); 409 se há turno em andamento ou mensagem
 //   na fila do agente.
+// - POST /api/agents/:id/permissions/:requestId/reply -> responde uma demanda
+//   de permissão do motor (once/always/reject; posse validada no tracker).
+// - POST /api/agents/:id/forms/:formId/reply -> responde uma pergunta (form)
+//   do motor (answer = Record<key, Form.Value>).
 export function registerChatRoutes(app: FastifyInstance, scheduler: Scheduler): void {
   app.get<{ Params: { id: string } }>("/api/agents/:id/chat", async (request, reply) => {
     const agent = getAgentById(request.params.id);
@@ -56,12 +65,17 @@ export function registerChatRoutes(app: FastifyInstance, scheduler: Scheduler): 
       return reply.code(404).send({ error: `Agente '${request.params.id}' não encontrado` });
     }
     // status: estado/mensagem/espera ao vivo (vista do scheduler); subagents:
-    // sessões filhas rastreadas via parentID (lista recolhível do drawer).
+    // sessões filhas rastreadas via parentID (lista recolhível do drawer);
+    // interações ao vivo FILTRADAS por agente (listas — o snapshot global usa
+    // Record<agentId,[]>; o drawer de um agente só consome as dele).
     const messages = listChatMessages(request.params.id);
+    const interactions = scheduler.listPendingInteractions(request.params.id);
     return {
       messages,
       status: scheduler.getAgentStatus(request.params.id),
       subagents: scheduler.listSubagents(request.params.id),
+      pendingPermissions: interactions.permissions,
+      pendingForms: interactions.forms,
       context: {
         usedTokens: computeUsedTokens(messages),
         limit: resolveContextLimit(agent.providerId, agent.modelId),
@@ -127,4 +141,47 @@ export function registerChatRoutes(app: FastifyInstance, scheduler: Scheduler): 
       },
     };
   });
+
+  // Resposta de permissão pendente (interaction.permission.asked): decision
+  // once/always/reject + message opcional. Posse (requestId pertence ao agente
+  // E está pendente no tracker) validada pelo scheduler -> 404 limpo; motor
+  // offline -> 409; motor já sem a demanda -> 404 limpo (nunca 500).
+  app.post<{ Params: { id: string; requestId: string } }>(
+    "/api/agents/:id/permissions/:requestId/reply",
+    async (request, reply) => {
+      const agent = getAgentById(request.params.id);
+      if (!agent) {
+        return reply.code(404).send({ error: `Agente '${request.params.id}' não encontrado` });
+      }
+      const parsed = permissionReplyInputSchema.safeParse(request.body);
+      if (!parsed.success) return invalidPayload(reply, parsed.error);
+
+      const result = await scheduler.replyPermission(
+        request.params.id,
+        request.params.requestId,
+        parsed.data,
+      );
+      if (!result.ok) return reply.code(result.status).send({ error: result.error });
+      return { ok: true };
+    },
+  );
+
+  // Resposta de pergunta (form) pendente (interaction.form.created): answer =
+  // Record<key, Form.Value> (string|number|boolean|string[]). Mesma semântica
+  // de posse/idempotência da permissão.
+  app.post<{ Params: { id: string; formId: string } }>(
+    "/api/agents/:id/forms/:formId/reply",
+    async (request, reply) => {
+      const agent = getAgentById(request.params.id);
+      if (!agent) {
+        return reply.code(404).send({ error: `Agente '${request.params.id}' não encontrado` });
+      }
+      const parsed = formReplyInputSchema.safeParse(request.body);
+      if (!parsed.success) return invalidPayload(reply, parsed.error);
+
+      const result = await scheduler.replyForm(request.params.id, request.params.formId, parsed.data);
+      if (!result.ok) return reply.code(result.status).send({ error: result.error });
+      return { ok: true };
+    },
+  );
 }

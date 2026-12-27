@@ -4,9 +4,10 @@ import type { AgentConfig, WaitingReason } from "@orq-open/shared";
 import { postJson } from "../../api";
 
 // Banner de espera ao vivo do agente (faixa destacada no header do chat):
-// fila / dependência / aprovação / subagentes. Aparece quando o scheduler
-// publica waitingReason (evento agent.state via SSE, ou snapshot inicial) e
-// some quando o agente retoma — a mensagem-base volta ao subtítulo do header.
+// fila / dependência / aprovação / subagentes / permissão / pergunta. Aparece
+// quando o scheduler publica waitingReason (evento agent.state via SSE, ou
+// snapshot inicial) e some quando o agente retoma — a mensagem-base volta ao
+// subtítulo do header.
 // Texto 100% humano: a mensagem já vem pronta do servidor (waitingMessages.ts);
 // aqui só o tom/cor por motivo. Sem termos internos de infraestrutura.
 // Fase 3: quando o motivo é 'approval' e há waitingTaskId, oferece Aprovar/
@@ -33,6 +34,18 @@ const WAITING_META: Record<WaitingReason, { label: string; strip: string; dot: s
     label: "subagentes",
     strip: "border-cyan-400/20 bg-cyan-400/[0.06] text-cyan-200/90",
     dot: "bg-cyan-400",
+  },
+  // Interações ao vivo do motor (Bloco 2 adiciona os cards de resposta; aqui é
+  // só o tom do banner — permissão pede ação de segurança, pergunta é input).
+  permission: {
+    label: "permissão",
+    strip: "border-rose-400/20 bg-rose-400/[0.06] text-rose-200/90",
+    dot: "bg-rose-400",
+  },
+  question: {
+    label: "pergunta",
+    strip: "border-teal-400/20 bg-teal-400/[0.06] text-teal-200/90",
+    dot: "bg-teal-400",
   },
 };
 

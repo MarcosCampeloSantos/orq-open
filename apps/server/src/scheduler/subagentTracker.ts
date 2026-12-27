@@ -94,6 +94,12 @@ export class SubagentTracker {
     }
   }
 
+  // Sessão filha -> sessão pai (para o scheduler atribuir interações de
+  // subagentes ao agente dono do run). null se a sessão não é filha rastreada.
+  resolveParentSessionId(sessionId: string): string | null {
+    return this.parentByChild.get(sessionId) ?? null;
+  }
+
   list(parentSessionId: string): SubagentInfo[] {
     const siblings = this.byParent.get(parentSessionId);
     return siblings ? [...siblings.values()] : [];

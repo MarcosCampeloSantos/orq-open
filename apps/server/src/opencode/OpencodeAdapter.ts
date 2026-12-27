@@ -178,6 +178,40 @@ export type SidecarSessionMessage = {
   };
 };
 
+// Permission.Request (GET /api/permission/request): demanda de permissão
+// pendente. action =Permission.Action (string, ex.: "edit"/"read"); resources =
+// alvos (caminhos etc.); save = opções "lembrar sempre"; source = origem
+// ({type:"tool", messageID, id}); message = contexto extra (opcional).
+export type SidecarPermissionRequest = {
+  id: string;
+  sessionID?: string;
+  action?: string;
+  resources?: string[];
+  save?: string[];
+  metadata?: Record<string, unknown>;
+  source?: { type?: string; messageID?: string; id?: string } & Record<string, unknown>;
+  message?: string | null;
+};
+
+// PermissionSaved.Info (GET /api/permission/saved): permissão "always" salva.
+export type SidecarSavedPermission = {
+  id: string;
+  projectID?: string;
+  action?: string;
+  resource?: string;
+  time?: { created?: number; updated?: number };
+};
+
+// Form.Info (GET /api/form): pergunta pendente. fields segue Form.Field
+// (union por type) — mantemos cru (Record) para não rejeitar tipos novos.
+export type SidecarFormInfo = {
+  id: string;
+  sessionID?: string;
+  title?: string;
+  metadata?: Record<string, unknown>;
+  fields?: Record<string, unknown>[];
+};
+
 export type OpencodeAdapterOptions = {
   baseUrl: string; // ex.: http://127.0.0.1:4097
   username: string; // fixo: "opencode"
@@ -466,6 +500,91 @@ export class OpencodeAdapter {
       directory,
     );
     return res.data ?? [];
+  }
+
+  // GET /api/permission/request — demandas de permissão pendentes do
+  // location (envelope {location, data}).
+  async listPermissionRequests(directory?: string): Promise<SidecarPermissionRequest[]> {
+    const res = await this.request<{ data?: SidecarPermissionRequest[] }>(
+      "GET",
+      "/api/permission/request",
+      undefined,
+      undefined,
+      directory,
+    );
+    return res.data ?? [];
+  }
+
+  // POST /api/session/{sessionID}/permission/{requestID}/reply — responde a
+  // demanda (204). decision = Permission.Reply ("once"|"always"|"reject");
+  // message = feedback opcional para quem perguntou.
+  async replyPermission(
+    sessionId: string,
+    requestId: string,
+    decision: "once" | "always" | "reject",
+    message?: string,
+    directory?: string,
+  ): Promise<void> {
+    await this.request(
+      "POST",
+      `/api/session/${encodeURIComponent(sessionId)}/permission/${encodeURIComponent(requestId)}/reply`,
+      { decision, ...(message !== undefined ? { message } : {}) },
+      undefined,
+      directory,
+    );
+  }
+
+  // GET /api/permission/saved — permissões salvas ("always") do location
+  // (PermissionSaved.Info).
+  async listSavedPermissions(directory?: string): Promise<SidecarSavedPermission[]> {
+    const res = await this.request<{ data?: SidecarSavedPermission[] }>(
+      "GET",
+      "/api/permission/saved",
+      undefined,
+      undefined,
+      directory,
+    );
+    return res.data ?? [];
+  }
+
+  // DELETE /api/permission/saved/{id} — remove permissão salva (204).
+  async deleteSavedPermission(savedId: string, directory?: string): Promise<void> {
+    await this.request(
+      "DELETE",
+      `/api/permission/saved/${encodeURIComponent(savedId)}`,
+      undefined,
+      undefined,
+      directory,
+    );
+  }
+
+  // GET /api/form — perguntas (formulários) pendentes do location.
+  async listForms(directory?: string): Promise<SidecarFormInfo[]> {
+    const res = await this.request<{ data?: SidecarFormInfo[] }>(
+      "GET",
+      "/api/form",
+      undefined,
+      undefined,
+      directory,
+    );
+    return res.data ?? [];
+  }
+
+  // POST /api/session/{sessionID}/form/{formID}/reply — responde a pergunta
+  // (204). answer = Record<key, Form.Value> (string|number|boolean|string[]).
+  async replyForm(
+    sessionId: string,
+    formId: string,
+    answer: Record<string, string | number | boolean | string[]>,
+    directory?: string,
+  ): Promise<void> {
+    await this.request(
+      "POST",
+      `/api/session/${encodeURIComponent(sessionId)}/form/${encodeURIComponent(formId)}/reply`,
+      { answer },
+      undefined,
+      directory,
+    );
   }
 
   // GET /api/event — stream SSE de eventos do workspace. Devolve função de

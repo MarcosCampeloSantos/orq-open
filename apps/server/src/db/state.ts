@@ -2,6 +2,8 @@ import {
   APP_NAME,
   SCHEMA_VERSION,
   type AppStateSnapshot,
+  type PermissionRequest,
+  type QuestionForm,
 } from "@orq-open/shared";
 import { listProviderPublic } from "../services/modelCatalog.js";
 import { queryAll } from "./index.js";
@@ -28,10 +30,20 @@ const DEMAND_COLUMNS = "id, title, description, status, workflow_id, repo_path, 
 const TASK_COLUMNS = `id, demand_id, step_key, agent_id, status, result, priority, feedback,
   started_at, finished_at, error_message, created_at, updated_at`;
 
+// Interações ao vivo para o snapshot (scheduler.listAllPendingInteractions):
+// getter OPCIONAL — chamadas sem ele (testes, scripts) recebem objetos vazios.
+export type SnapshotInteractions = {
+  pendingPermissions: Record<string, PermissionRequest[]>;
+  pendingForms: Record<string, QuestionForm[]>;
+};
+
 // v3: providers NÃO vêm mais do SQLite — a fonte única é a config isolada do
 // motor + catálogo carregado + metadados próprios (services/modelCatalog.ts).
 // Motor offline -> último snapshot bom (cache do modelCatalog) ou lista vazia.
-export async function buildStateSnapshot(): Promise<AppStateSnapshot> {
+export async function buildStateSnapshot(
+  interactions?: () => SnapshotInteractions,
+): Promise<AppStateSnapshot> {
+  const live = interactions?.() ?? { pendingPermissions: {}, pendingForms: {} };
   return {
     appName: APP_NAME,
     schemaVersion: SCHEMA_VERSION,
@@ -48,5 +60,8 @@ export async function buildStateSnapshot(): Promise<AppStateSnapshot> {
     tasks: queryAll<TaskRow>(`SELECT ${TASK_COLUMNS} FROM tasks ORDER BY rowid`).map(toTask),
     // Checagem 100% passiva do cofre (fs.stat/fs.access — nunca cria arquivo).
     settings: getSettingsSnapshot(),
+    // Interações ao vivo (memória do scheduler — interactionTracker.ts).
+    pendingPermissions: live.pendingPermissions,
+    pendingForms: live.pendingForms,
   };
 }
