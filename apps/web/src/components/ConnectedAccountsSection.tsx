@@ -325,14 +325,29 @@ export function ConnectedAccountsSection() {
             onClick={(event) => event.stopPropagation()}
           >
             <div className="flex items-center gap-3">
-              {avatar("h-8 w-8")}
+              {avatar("h-9 w-9")}
               <div className="min-w-0 flex-1">
-                <h3 className="text-sm font-semibold text-slate-100">GitHub</h3>
+                <div className="flex items-center gap-2">
+                  <h3 className="truncate text-sm font-semibold text-slate-100">
+                    {github.status === "disconnected"
+                      ? "GitHub"
+                      : (github.displayName ?? "GitHub")}
+                  </h3>
+                  {github.status === "connected" && (
+                    <Badge tone="success" dot>
+                      conectado
+                    </Badge>
+                  )}
+                  {github.status === "error" && (
+                    <Badge tone="danger" dot>
+                      com erro
+                    </Badge>
+                  )}
+                </div>
                 <p className="mt-0.5 truncate text-[11px] text-slate-500">
                   {github.status === "disconnected"
                     ? "Conecte para os agentes trabalharem com git."
-                    : (github.displayName ??
-                      (github.username !== null ? `@${github.username}` : "conectado"))}
+                    : (github.username !== null ? `@${github.username}` : "conectado")}
                 </p>
               </div>
               <button
@@ -416,19 +431,24 @@ export function ConnectedAccountsSection() {
                       </Alert>
                     ) : attempt?.userCode !== null && attempt?.userCode !== undefined ? (
                       <>
-                        <div className="flex flex-wrap items-center gap-3">
-                          <span className="rounded-lg border border-slate-700 bg-slate-950 px-4 py-2 font-mono text-2xl font-bold tracking-[0.2em] text-slate-100">
-                            {attempt.userCode}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => void copyCode()}
-                            className={BTN_GHOST}
-                          >
-                            <span className="flex items-center gap-1.5">
-                              <Copy className="h-3 w-3" aria-hidden /> Copiar
+                        <div>
+                          <p className="text-[11px] font-medium text-slate-500">
+                            Código de verificação
+                          </p>
+                          <div className="mt-1 flex items-center gap-2">
+                            <span className="flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-center font-mono text-xl font-bold tracking-[0.15em] text-slate-100">
+                              {attempt.userCode}
                             </span>
-                          </button>
+                            <button
+                              type="button"
+                              onClick={() => void copyCode()}
+                              className={BTN_GHOST}
+                            >
+                              <span className="flex items-center gap-1.5">
+                                <Copy className="h-3 w-3" aria-hidden /> Copiar
+                              </span>
+                            </button>
+                          </div>
                         </div>
                         {attempt.verificationUri !== null &&
                           attempt.verificationUri !== undefined && (
@@ -436,10 +456,10 @@ export function ConnectedAccountsSection() {
                               href={attempt.verificationUri}
                               target="_blank"
                               rel="noreferrer"
-                              className="inline-flex items-center gap-1.5 text-xs text-sky-300 underline-offset-2 hover:underline"
+                              className={`${BTN_PRIMARY} flex w-full items-center justify-center gap-2`}
                             >
-                              <ExternalLink className="h-3 w-3" aria-hidden />
-                              Abrir a página de autorização no navegador
+                              <ExternalLink className="h-3.5 w-3.5" aria-hidden />
+                              Continuar no GitHub
                             </a>
                           )}
                         <p className="flex items-center gap-2 text-xs text-slate-400">
@@ -538,15 +558,26 @@ export function ConnectedAccountsSection() {
               ) : (
                 /* ---------- conectado / com erro ---------- */
                 <div className="space-y-3">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <Badge tone="info">{methodLabel(github.method)}</Badge>
-                    {github.tokenType !== null && github.tokenType !== undefined && (
-                      <Badge>{github.tokenType === "classic" ? "clássico" : "fine-grained"}</Badge>
-                    )}
-                    {github.scopes.map((scope) => (
-                      <Badge key={scope}>{scope}</Badge>
-                    ))}
+                  <div>
+                    <p className="text-[11px] font-medium text-slate-500">Conexão</p>
+                    <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                      <Badge tone="info">{methodLabel(github.method)}</Badge>
+                      {github.tokenType !== null && github.tokenType !== undefined && (
+                        <Badge>{github.tokenType === "classic" ? "clássico" : "fine-grained"}</Badge>
+                      )}
+                    </div>
                   </div>
+
+                  {github.scopes.length > 0 && (
+                    <div>
+                      <p className="text-[11px] font-medium text-slate-500">Permissões</p>
+                      <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                        {github.scopes.map((scope) => (
+                          <Badge key={scope}>{scope}</Badge>
+                        ))}
+                      </div>
+                    </div>
+                  )}
 
                   {github.error !== null && github.error !== undefined && (
                     <Alert tone="danger">{github.error}</Alert>
