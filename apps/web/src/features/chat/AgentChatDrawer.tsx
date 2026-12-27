@@ -208,8 +208,26 @@ export function AgentChatDrawer({ agentId, onClose }: { agentId: string; onClose
   const running = stream?.running ?? false;
   // Total acumulado do chat (soma dos tokens_total das mensagens assistant).
   const totalTokens = messages.reduce((sum, m) => sum + (m.tokensTotal ?? 0), 0);
+  // Fallback da barra de contexto: o servidor só reporta limite registrado
+  // (override manual em model_limits ou config isolada — esta última cobre
+  // apenas providers custom). Providers builtin (google/opencode/opencode-go)
+  // não existem na config isolada: o limite real vem do catálogo do motor
+  // (contextLimit — o mesmo número da aba Providers). Limite do servidor
+  // sempre vence ("manual vence"); sem nenhum dos dois, a barra fica omitida.
+  const catalogProvider = agent?.providerId
+    ? (snapshot?.providers.find((candidate) => candidate.id === agent.providerId) ?? null)
+    : null;
+  const catalogContextLimit =
+    catalogProvider && agent?.modelId
+      ? (catalogProvider.models.find((model) => model.id === agent.modelId)?.contextLimit ?? null)
+      : null;
+  const effectiveContextLimit = context ? (context.limit ?? catalogContextLimit) : null;
+  const contextUsage =
+    context && effectiveContextLimit !== null
+      ? { usedTokens: context.usedTokens, limit: effectiveContextLimit }
+      : null;
   // Percentual da barra de contexto (pode passar de 100: o render limita).
-  const contextPct = context?.limit ? (context.usedTokens / context.limit) * 100 : 0;
+  const contextPct = contextUsage ? (contextUsage.usedTokens / contextUsage.limit) * 100 : 0;
 
   // Fase 5 — escrita suave (useSmoothStream): o alvo é o texto bruto do
   // stream no turno ativo (perseguição ~60 fps) ou a cauda capturada no
@@ -590,13 +608,13 @@ export function AgentChatDrawer({ agentId, onClose }: { agentId: string; onClose
                 {/* Fase 5: número compacto do contexto na linha do título
                     (tooltip explica; a barra fina foi para a borda inferior
                     do header). */}
-                {context?.limit ? (
+                {contextUsage ? (
                   <span
                     className="shrink-0 rounded-full border border-slate-700/60 bg-slate-800/60 px-1.5 py-0.5 text-[10px] tabular-nums text-slate-400"
-                    title={`contexto da sessão atual: ${formatContextTokens(context.usedTokens)} de ${formatContextTokens(context.limit)} tokens`}
+                    title={`contexto da sessão atual: ${formatContextTokens(contextUsage.usedTokens)} de ${formatContextTokens(contextUsage.limit)} tokens`}
                   >
-                    {formatContextTokens(context.usedTokens)} /{" "}
-                    {formatContextTokens(context.limit)}
+                    {formatContextTokens(contextUsage.usedTokens)} /{" "}
+                    {formatContextTokens(contextUsage.limit)}
                   </span>
                 ) : null}
               </div>
@@ -663,9 +681,10 @@ export function AgentChatDrawer({ agentId, onClose }: { agentId: string; onClose
           </div>
           {/* Barra de uso de contexto (Fase 3 -> Fase 5): linha fina 2 px
               colada na borda inferior do header + número compacto no título
-              (tooltip). Omitida sem limite cadastrado; destaque âmbar a
-              partir de ~75% e rose a partir de ~90%. */}
-          {context?.limit ? (
+              (tooltip). Omitida sem limite conhecido (servidor sem registro e
+              catálogo sem o modelo); destaque âmbar a partir de ~75% e rose
+              a partir de ~90%. */}
+          {contextUsage ? (
             <div className="absolute inset-x-0 bottom-0 h-0.5 bg-slate-800" aria-hidden>
               <div
                 className={`h-full transition-[width] duration-300 ${
