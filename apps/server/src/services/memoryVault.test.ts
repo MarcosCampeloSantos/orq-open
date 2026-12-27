@@ -218,3 +218,19 @@ test("limite de 4000 caracteres e composeAgentSystemPrompt", () => {
   assert.ok(composed.includes("nunca sobrescreve"));
   assert.ok(composed.includes("travas estruturais"));
 });
+
+test("composeAgentSystemPrompt: guardrails de runtime (3º parâmetro) vêm depois das regras gerais", () => {
+  const base = "Você é o agente X.";
+  // Default "": composição idêntica à de 2 parâmetros (retrocompatibilidade).
+  assert.equal(
+    composeAgentSystemPrompt(base, "- Regra A"),
+    composeAgentSystemPrompt(base, "- Regra A", ""),
+  );
+  // Sem regras gerais + guardrails: prompt + guardrails (sem seção vazia).
+  assert.equal(composeAgentSystemPrompt(base, "", "## Guardrails"), `${base}\n\n## Guardrails`);
+  // Com as duas seções: guardrails DEPOIS das regras gerais.
+  const composed = composeAgentSystemPrompt(base, "- Regra A", "## Guardrails");
+  assert.ok(composed.startsWith(base));
+  assert.ok(composed.includes("## Regras gerais do operador"));
+  assert.ok(composed.indexOf("- Regra A") < composed.indexOf("## Guardrails"));
+});

@@ -28,6 +28,7 @@ import {
   listModelCards,
   refreshLocalCustomProviders,
   resolveProviderTarget,
+  resyncAgentsGuardrails,
   startIntegrationOauth,
   testConnectivity,
 } from "../services/modelCatalog.js";
@@ -135,6 +136,9 @@ export async function createCustomProvider(
   };
   upsertProviderEntry(home, id, entry);
   ensureProviderMeta(id, { baseUrl });
+  // O provider novo pode trazer porta local nova: re-sincroniza o system dos
+  // agentes (guardrails de portas derivados da config isolada).
+  resyncAgentsGuardrails();
 
   return { ok: true, value: { id, models: probe.discoveredModels } };
 }
@@ -194,6 +198,9 @@ export async function updateProviderConfig(
     if (input.protocol !== undefined) updated.package = protocolToPackage(input.protocol);
     doc.providers = { ...(doc.providers ?? {}), [providerId]: updated };
     writeIsolatedConfig(home, doc);
+    // baseUrl pode ter mudado a porta local do provider: re-sincroniza os
+    // guardrails injetados (name/apiKey/protocol não afetam portas).
+    if (baseUrl !== undefined) resyncAgentsGuardrails();
   }
 
   return { ok: true };
@@ -222,6 +229,9 @@ export function deleteCustomProvider(
   deleteProviderMeta(providerId);
   deleteModelLimits(providerId);
   deleteModelAccess(providerId);
+  // Provider removido: a porta local dele pode ter saído da lista protegida —
+  // re-sincroniza os guardrails injetados no system dos agentes.
+  resyncAgentsGuardrails();
   return { ok: true, value: { affectedAgents } };
 }
 

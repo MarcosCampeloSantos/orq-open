@@ -33,7 +33,10 @@ export function registerAgentRoutes(app: FastifyInstance, sidecar: SidecarManage
   // HORA (read-modify-write em opencode.json; hot-reload ~1,5s). false =
   // config isolada ainda não existe (motor sem home) — apenas avisa.
   const syncAgents = (request: FastifyRequest): void => {
-    const synced = syncAgentsSection(sidecar.status().homeDir);
+    const synced = syncAgentsSection(
+      sidecar.status().homeDir,
+      sidecar.getRuntimeGuardrailContext(),
+    );
     if (!synced) {
       request.log.warn("config isolada ausente: agentes não sincronizados");
     }

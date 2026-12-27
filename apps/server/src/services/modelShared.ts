@@ -2,6 +2,7 @@ import type { ProviderModel } from "@orq-open/shared";
 import type { OpencodeAdapter, SidecarModelInfo } from "../opencode/OpencodeAdapter.js";
 import {
   readIsolatedConfig,
+  syncAgentsSection,
   type EncodedModel,
   type IsolatedConfigDoc,
 } from "../sidecar/configGenerator.js";
@@ -22,6 +23,20 @@ export function initModelCatalog(manager: SidecarManager): void {
 export function isolatedHome(): string {
   if (!managerRef) throw new Error("modelCatalog não inicializado");
   return managerRef.status().homeDir;
+}
+
+// Re-sincroniza o system dos agentes após mutações de provider que podem
+// mudar as portas dos provedores locais (os guardrails injetados derivam as
+// portas da config isolada — runtimeGuardrails.ts). Best-effort: config
+// ausente/corrompida não desfaz a mutação já aplicada (o hot-reload do motor
+// pega a próxima escrita).
+export function resyncAgentsGuardrails(): void {
+  if (!managerRef) return;
+  try {
+    syncAgentsSection(isolatedHome(), managerRef.getRuntimeGuardrailContext());
+  } catch {
+    // best-effort: nunca derruba a mutação de provider
+  }
 }
 
 export function engineAdapter(): OpencodeAdapter | null {

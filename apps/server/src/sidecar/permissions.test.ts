@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { applyDirectoryPermissions, extraAllowDirsFromEnv } from "./permissions.js";
+import { applyDirectoryPermissions, applyProtectedDataPermissions, extraAllowDirsFromEnv } from "./permissions.js";
+import { buildProtectedDataPermissions } from "./runtimeGuardrails.js";
 
 type Rule = { action: string; resource: string; effect: string };
 
@@ -65,4 +66,30 @@ test("applyDirectoryPermissions: preserva regras de outras actions e deduplica",
     { action: "bash", resource: "*", effect: "ask" },
     { action: "external_directory", resource: "C:\\mesma", effect: "allow" },
   ]);
+});
+
+test("applyProtectedDataPermissions: idempotente (re-sync não duplica) e preserva regras alheias", () => {
+  const rules = buildProtectedDataPermissions("C:\\proj\\data");
+  const doc: Record<string, unknown> = {
+    permissions: [
+      { action: "external_directory", resource: "E:\\vault", effect: "allow" },
+      { action: "browser", resource: "*", effect: "deny" },
+    ],
+  };
+  applyProtectedDataPermissions(doc, rules);
+  applyProtectedDataPermissions(doc, rules); // re-sync: não acumula
+  const kept = rulesOf(doc);
+  assert.equal(kept.length, 2 + rules.length);
+  assert.deepEqual(kept[0], { action: "external_directory", resource: "E:\\vault", effect: "allow" });
+  assert.deepEqual(kept[1], { action: "browser", resource: "*", effect: "deny" });
+  // Regras geradas no FIM, na ordem (a última regra que casa vence).
+  assert.deepEqual(kept.slice(2), rules);
+});
+
+test("applyProtectedDataPermissions: match case-insensitive remove as geradas velhas", () => {
+  const doc: Record<string, unknown> = {};
+  applyProtectedDataPermissions(doc, buildProtectedDataPermissions("D:\\Proj\\data"));
+  applyProtectedDataPermissions(doc, buildProtectedDataPermissions("d:\\proj\\data"));
+  const kept = rulesOf(doc);
+  assert.equal(kept.length, buildProtectedDataPermissions("d:\\proj\\data").length);
 });

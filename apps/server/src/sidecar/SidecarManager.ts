@@ -6,8 +6,14 @@ import { fileURLToPath } from "node:url";
 import { OpencodeAdapter } from "../opencode/OpencodeAdapter.js";
 import { getMemoryVaultPath } from "../db/settings.js";
 import { GITHUB_SECRET_NAME, readSecret } from "../services/secretStore.js";
-import { ensureIsolatedConfig, syncAgentsSection, syncVaultPermission } from "./configGenerator.js";
+import {
+  ensureIsolatedConfig,
+  syncAgentsSection,
+  syncProtectedDataPermissions,
+  syncVaultPermission,
+} from "./configGenerator.js";
 import { extraAllowDirsFromEnv } from "./permissions.js";
+import type { RuntimeGuardrailContext } from "./runtimeGuardrails.js";
 
 export type BinarySource = "portable" | "env" | "path";
 
@@ -31,6 +37,13 @@ export type SidecarManagerOptions = {
   projectRoot?: string;
   port?: number;
   host?: string;
+  // Portas da instância em execução para os guardrails injetados no system
+  // dos agentes (runtimeGuardrails.ts): API do app (env PORT, resolvida no
+  // index.ts) e web dev (Vite; null em produção — sem Vite). O sidecarPort
+  // deriva de "port" (env ORQ_SIDECAR_PORT ou default) e o dataDir de
+  // <projectRoot>/data — nenhum literal no texto gerado.
+  apiPort?: number | null;
+  webDevPort?: number | null;
   logger?: {
     info: (msg: string) => void;
     warn: (msg: string) => void;
@@ -53,6 +66,8 @@ export class SidecarManager {
   private readonly projectRoot: string;
   private readonly host: string;
   private readonly port: number;
+  private readonly apiPort: number | null;
+  private readonly webDevPort: number | null;
   private readonly logger: NonNullable<SidecarManagerOptions["logger"]>;
 
   private readonly homeDir: string;
@@ -82,6 +97,8 @@ export class SidecarManager {
     const envPort = Number(process.env.ORQ_SIDECAR_PORT);
     this.port =
       options.port ?? (Number.isInteger(envPort) && envPort > 0 && envPort < 65536 ? envPort : DEFAULT_PORT);
+    this.apiPort = options.apiPort ?? null;
+    this.webDevPort = options.webDevPort ?? null;
     this.logger = options.logger ?? {
       info: (msg) => console.log(`[sidecar] ${msg}`),
       warn: (msg) => console.warn(`[sidecar] ${msg}`),
@@ -170,11 +187,16 @@ export class SidecarManager {
     try {
       const ensured = ensureIsolatedConfig(this.homeDir);
       if (ensured.created) this.logger.info(`config isolada criada: ${ensured.path}`);
-      syncAgentsSection(this.homeDir);
+      syncAgentsSection(this.homeDir, this.getRuntimeGuardrailContext());
       // Cofre Obsidian do usuário e pastas extras (ORQ_ALLOW_DIRS) ficam fora
       // do workspace do motor: garante as regras external_directory na config
       // isolada ao carregar (o motor hot-reload em ~1,5s).
       syncVaultPermission(this.homeDir, getMemoryVaultPath(), extraAllowDirsFromEnv());
+      // Proteção de data/: deny read/edit/shell sob <dataDir> com exceções
+      // para memory/ (cofre portátil) e opencode-home/workspace/ (cwd dos
+      // chats). Idempotente (applyProtectedDataPermissions): roda a cada
+      // start/restart; dataDir é estrutural (<raiz>/data).
+      syncProtectedDataPermissions(this.homeDir, join(this.projectRoot, "data"));
     } catch (error) {
       this.lastError = `falha ao preparar config isolada: ${String(error)}`;
       this.logger.error(this.lastError);
@@ -388,6 +410,21 @@ export class SidecarManager {
       logPath: this.logPath,
       homeDir: this.homeDir,
       workspaceDir: this.workspaceDir,
+    };
+  }
+
+  // Guardrails da instância em execução (portas + dataDir) — texto injetado
+  // no system de todos os agentes via syncAgentsSection. As portas dos
+  // provedores locais são RECALCALADAS por syncAgentsSection a partir do doc
+  // recém-lido da config isolada (o manager não lê config); aqui vai [].
+  getRuntimeGuardrailContext(): RuntimeGuardrailContext {
+    return {
+      appRoot: this.projectRoot,
+      dataDir: join(this.projectRoot, "data"),
+      apiPort: this.apiPort,
+      sidecarPort: this.port,
+      webDevPort: this.webDevPort,
+      localProviderPorts: [],
     };
   }
 

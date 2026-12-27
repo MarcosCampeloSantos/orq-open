@@ -227,7 +227,7 @@ export function registerSettingsRoutes(app: FastifyInstance, manager: SidecarMan
     setSetting(GLOBAL_AGENT_RULES_KEY, parsed.data.rules);
 
     const homeDir = manager.status().homeDir;
-    if (!syncAgentsSection(homeDir)) {
+    if (!syncAgentsSection(homeDir, manager.getRuntimeGuardrailContext())) {
       request.log.warn("config isolada ausente: regras gerais salva sem regenerar a config do motor");
     }
     return { settings: getSettingsSnapshot() };

@@ -44,3 +44,30 @@ export function applyDirectoryPermissions(
   if (kept.length === 0) delete doc.permissions;
   else doc.permissions = kept;
 }
+
+// Read-modify-write das regras de proteção de data/ (geradas por
+// runtimeGuardrails.buildProtectedDataPermissions): remove APENAS as regras
+// geradas próprias (casam action+resource do conjunto atual, comparado em
+// minúsculas — paths do Windows são case-insensitive e o matcher do motor
+// também) e reinsere o conjunto no FIM do array: a última regra que casa
+// vence, logo o deny de data/ precisa ficar depois dos allows amplos do
+// motor (ex.: "*:*"). Regras alheias (external_directory do cofre, browser,
+// skill etc.) são preservadas — os conjuntos não se sobrepõem.
+export function applyProtectedDataPermissions(
+  doc: Record<string, unknown>,
+  rules: PermissionRule[],
+): void {
+  const existing: unknown[] = Array.isArray(doc.permissions) ? doc.permissions : [];
+  const generated = new Set(
+    rules.map((rule) => `${rule.action}\u0000${rule.resource.toLowerCase()}`),
+  );
+  const kept = existing.filter((rule) => {
+    if (typeof rule !== "object" || rule === null) return true;
+    const record = rule as Record<string, unknown>;
+    if (typeof record.action !== "string" || typeof record.resource !== "string") return true;
+    return !generated.has(`${record.action}\u0000${record.resource.toLowerCase()}`);
+  });
+  kept.push(...rules);
+  if (kept.length === 0) delete doc.permissions;
+  else doc.permissions = kept;
+}

@@ -350,6 +350,7 @@ export {
   engineAdapter,
   initModelCatalog,
   isolatedHome,
+  resyncAgentsGuardrails,
   retryOn404,
   sleep,
   toFileModel,

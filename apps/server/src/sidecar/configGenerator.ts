@@ -4,7 +4,13 @@ import type { ProviderModel } from "@orq-open/shared";
 import { listAgents } from "../db/agents.js";
 import { getGlobalAgentRules } from "../db/settings.js";
 import { composeAgentSystemPrompt } from "../services/memoryVault.js";
-import { applyDirectoryPermissions } from "./permissions.js";
+import { applyDirectoryPermissions, applyProtectedDataPermissions } from "./permissions.js";
+import {
+  buildProtectedDataPermissions,
+  buildRuntimeGuardrails,
+  extractLocalProviderPorts,
+  type RuntimeGuardrailContext,
+} from "./runtimeGuardrails.js";
 
 // A config isolada (<home>/config/opencode/opencode.json) é a FONTE ÚNICA de
 // provedores/modelos: o app faz read-modify-write neste arquivo (nunca
@@ -104,10 +110,27 @@ export function ensureIsolatedConfig(homeDir: string): { created: boolean; path:
 // AQUI no system de cada agente — valem em todos os turnos (chat manual e
 // demandas), com hot-reload pelo motor (~1,5s). O systemPrompt no SQLite NÃO
 // é alterado e o texto NÃO é duplicado em buildTaskPrompt.
-export function syncAgentsSection(homeDir: string): boolean {
+//
+// runtimeContext (opcional): guardrails automáticos da instância em execução
+// (portas/dataDir derivados em runtime — runtimeGuardrails.ts). As portas dos
+// provedores locais são RECALCALADAS a partir do doc recém-lido (fonte mais
+// fresca: mutações de provider não exigem plumbing extra nos chamadores);
+// o campo localProviderPorts do ctx é sobrescrito. Sem ctx, o system fica
+// como antes (prompt + regras gerais).
+export function syncAgentsSection(
+  homeDir: string,
+  runtimeContext?: RuntimeGuardrailContext | null,
+): boolean {
   const doc = readIsolatedConfig(homeDir);
   if (doc === null) return false;
   const globalRules = getGlobalAgentRules();
+  const guardrails =
+    runtimeContext == null
+      ? ""
+      : buildRuntimeGuardrails({
+          ...runtimeContext,
+          localProviderPorts: extractLocalProviderPorts(doc),
+        });
   const agents: Record<string, EncodedAgent> = {};
   // Todos os agentes do SQLite (inclusive desabilitados: o gate de execução é
   // do scheduler; a config só define comportamento quando o agente é usado).
@@ -115,7 +138,7 @@ export function syncAgentsSection(homeDir: string): boolean {
     agents[agent.id] = {
       description: agent.roleTitle || agent.name,
       mode: "primary",
-      system: composeAgentSystemPrompt(agent.systemPrompt, globalRules),
+      system: composeAgentSystemPrompt(agent.systemPrompt, globalRules, guardrails),
     };
   }
   doc.agents = agents;
@@ -139,6 +162,21 @@ export function syncVaultPermission(
   const doc = readIsolatedConfig(homeDir);
   if (doc === null) return false;
   applyDirectoryPermissions(doc, vaultPath, extraAllow);
+  writeIsolatedConfig(homeDir, doc);
+  return true;
+}
+
+// Protege a pasta data/ no motor: deny de read/edit/shell sob <dataDir> com
+// exceções para memory/ (cofre portátil) e opencode-home/workspace/ (cwd dos
+// chats) — runtimeGuardrails.buildProtectedDataPermissions. Idempotente:
+// applyProtectedDataPermissions remove só as regras geradas próprias e as
+// reinsere no fim (a última regra que casa vence). dataDir é estrutural
+// (<raiz>/data): o sync roda no start do side-car; mutações de cofre/
+// provider/regras não o alteram.
+export function syncProtectedDataPermissions(homeDir: string, dataDir: string): boolean {
+  const doc = readIsolatedConfig(homeDir);
+  if (doc === null) return false;
+  applyProtectedDataPermissions(doc, buildProtectedDataPermissions(dataDir));
   writeIsolatedConfig(homeDir, doc);
   return true;
 }

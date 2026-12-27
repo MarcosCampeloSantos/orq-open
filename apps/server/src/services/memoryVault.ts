@@ -347,16 +347,29 @@ export function ensureVaultStructure(vaultPath: string): EnsureVaultResult {
 // Composição PURA do system efetivo do agente: regras gerais do operador são
 // anexadas ao prompt próprio (o systemPrompt no SQLite nunca é alterado).
 // Sem regras (vazio/branches só com espaços) -> prompt intacto.
-export function composeAgentSystemPrompt(agentSystemPrompt: string, globalRules: string): string {
+//
+// runtimeGuardrails (3º parâmetro, opcional, default ""): seção de guardrails
+// automáticos da instância em execução (portas/dataDir derivados em runtime —
+// sidecar/runtimeGuardrails.ts). Anexada DEPOIS das regras gerais; sem ela a
+// composição é idêntica à de 2 parâmetros (retrocompatibilidade testada).
+export function composeAgentSystemPrompt(
+  agentSystemPrompt: string,
+  globalRules: string,
+  runtimeGuardrails = "",
+): string {
   const rules = globalRules.trim();
-  if (rules === "") return agentSystemPrompt;
-  return (
-    `${agentSystemPrompt}\n\n` +
-    `## Regras gerais do operador\n${rules}\n\n` +
-    `Essas regras valem para todos os turnos. Elas complementam e nunca sobrescrevem ` +
-    `as travas estruturais do agente (restrições de leitura, gates de aprovação e ` +
-    `regras de memória do projeto).`
-  );
+  const guardrails = runtimeGuardrails.trim();
+  let composed = agentSystemPrompt;
+  if (rules !== "") {
+    composed =
+      `${composed}\n\n` +
+      `## Regras gerais do operador\n${rules}\n\n` +
+      `Essas regras valem para todos os turnos. Elas complementam e nunca sobrescrevem ` +
+      `as travas estruturais do agente (restrições de leitura, gates de aprovação e ` +
+      `regras de memória do projeto).`;
+  }
+  if (guardrails !== "") composed = `${composed}\n\n${guardrails}`;
+  return composed;
 }
 
 // Validação pura do limite de caracteres das regras gerais (null = ok).

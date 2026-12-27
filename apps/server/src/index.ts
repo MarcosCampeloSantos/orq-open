@@ -40,8 +40,21 @@ seed();
 
 const server = Fastify({ logger: true });
 
+// Modo produção: o server rodando de dist/ (node apps/server/dist/index.js,
+// via "pnpm start") serve o web buildado (apps/web/dist) na mesma porta —
+// Web+API em http://127.0.0.1:3100, mesma origem, sem CORS. O gate pelo
+// argv[1] evita que o dev (tsx watch, rodando de src/) sirva um build
+// defasado na porta da API — lá a UI é o Vite em 5173.
+// Declarado ANTES do SidecarManager: decide o webDevPort dos guardrails de
+// runtime (em produção não há Vite; a UI é o próprio server).
+const runningFromDist = (process.argv[1] ?? "").replaceAll("\\", "/").includes("/dist/");
+
 // Side-car OpenCode isolado (data/opencode-home); falha de init não derruba o Fastify.
+// Portas da instância para os guardrails injetados no system dos agentes
+// (runtimeGuardrails.ts): API = PORT (env ou default); Vite só existe em dev.
 const sidecar = new SidecarManager({
+  apiPort: PORT,
+  webDevPort: runningFromDist ? null : 5173,
   logger: {
     info: (msg) => server.log.info(msg),
     warn: (msg) => server.log.warn(msg),
@@ -115,12 +128,6 @@ registerWorkflowRoutes(server);
 
 server.get("/api/health", async () => ({ ok: true, name: APP_NAME }));
 
-// Modo produção: o server rodando de dist/ (node apps/server/dist/index.js,
-// via "pnpm start") serve o web buildado (apps/web/dist) na mesma porta —
-// Web+API em http://127.0.0.1:3100, mesma origem, sem CORS. O gate pelo
-// argv[1] evita que o dev (tsx watch, rodando de src/) sirva um build
-// defasado na porta da API — lá a UI é o Vite em 5173.
-const runningFromDist = (process.argv[1] ?? "").replaceAll("\\", "/").includes("/dist/");
 if (runningFromDist && registerWebStatic(server, webDistDir(projectRoot))) {
   server.log.info("web buildado será servido em / (modo produção)");
 }
