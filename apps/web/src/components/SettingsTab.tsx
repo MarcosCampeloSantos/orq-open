@@ -7,6 +7,7 @@ import { useApi } from "../hooks";
 import { useOrqStore } from "../store/useOrqStore";
 import { Alert, Badge, Spinner, type BadgeTone } from "./ui";
 import { BTN_GHOST, INPUT_CLASS } from "./models/shared";
+import { WorkflowEditor } from "./WorkflowEditor";
 
 // Aba Configurações:
 // 1. Memória persistente (Obsidian) — cofre do orq-open: caminho + status,
@@ -16,6 +17,8 @@ import { BTN_GHOST, INPUT_CLASS } from "./models/shared";
 // 2. Regras gerais dos agentes — texto opcional (teto 4000 chars) que entra
 //    em TODOS os turnos de todos os agentes (chat manual e demandas) via
 //    hot-reload da config isolada; não sobrescreve travas estruturais.
+// 3. Fluxo de trabalho padrão — editor visual versionado (WorkflowEditor):
+//    estágios/etapas com drag & drop, gates de aprovação e novo nome.
 
 type SettingsResponse = { settings: AppSettings; inspect: VaultInspection | null };
 
@@ -419,6 +422,18 @@ export function SettingsTab() {
             antes de salvar.
           </Alert>
         )}
+      </section>
+
+      {/* ---------- Seção 3: fluxo de trabalho padrão ---------- */}
+      <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-5">
+        <h2 className="text-sm font-semibold text-slate-200">Fluxo de trabalho padrão</h2>
+        <p className="mt-2 text-xs leading-relaxed text-slate-500">
+          Como as demandas avançam: estágios em sequência e etapas do mesmo estágio em
+          paralelo. Gates de aprovação param o fluxo até a sua decisão.
+        </p>
+        <div className="mt-4">
+          <WorkflowEditor />
+        </div>
       </section>
     </div>
   );

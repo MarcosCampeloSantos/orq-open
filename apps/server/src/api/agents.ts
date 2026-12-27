@@ -2,7 +2,7 @@ import {
   createAgentInputSchema,
   updateAgentInputSchema,
 } from "@orq-open/shared";
-import type { FastifyInstance, FastifyReply } from "fastify";
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import {
   agentIdExists,
   createAgent,
@@ -11,6 +11,8 @@ import {
   listAgents,
   updateAgent,
 } from "../db/agents.js";
+import { syncAgentsSection } from "../sidecar/configGenerator.js";
+import type { SidecarManager } from "../sidecar/SidecarManager.js";
 
 type ZodIssuesShape = {
   issues: { path: (string | number | symbol)[]; message: string }[];
@@ -26,7 +28,17 @@ function invalidPayload(reply: FastifyReply, error: ZodIssuesShape) {
   });
 }
 
-export function registerAgentRoutes(app: FastifyInstance): void {
+export function registerAgentRoutes(app: FastifyInstance, sidecar: SidecarManager): void {
+  // CRUD de agentes espelha a seção "agents" da config isolada do motor na
+  // HORA (read-modify-write em opencode.json; hot-reload ~1,5s). false =
+  // config isolada ainda não existe (motor sem home) — apenas avisa.
+  const syncAgents = (request: FastifyRequest): void => {
+    const synced = syncAgentsSection(sidecar.status().homeDir);
+    if (!synced) {
+      request.log.warn("config isolada ausente: agentes não sincronizados");
+    }
+  };
+
   app.get("/api/agents", async () => listAgents());
 
   app.get<{ Params: { id: string } }>("/api/agents/:id", async (request, reply) => {
@@ -45,7 +57,9 @@ export function registerAgentRoutes(app: FastifyInstance): void {
       return reply.code(409).send({ error: `Agente '${parsed.data.id}' já existe` });
     }
 
-    return reply.code(201).send(createAgent(parsed.data));
+    const created = createAgent(parsed.data);
+    syncAgents(request);
+    return reply.code(201).send(created);
   });
 
   app.patch<{ Params: { id: string } }>("/api/agents/:id", async (request, reply) => {
@@ -56,6 +70,7 @@ export function registerAgentRoutes(app: FastifyInstance): void {
     if (!updated) {
       return reply.code(404).send({ error: `Agente '${request.params.id}' não encontrado` });
     }
+    syncAgents(request);
     return updated;
   });
 
@@ -64,6 +79,7 @@ export function registerAgentRoutes(app: FastifyInstance): void {
     if (!deleted) {
       return reply.code(404).send({ error: `Agente '${request.params.id}' não encontrado` });
     }
+    syncAgents(request);
     return reply.code(204).send();
   });
 }

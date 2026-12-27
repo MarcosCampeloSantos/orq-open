@@ -11,6 +11,7 @@ import { registerSettingsRoutes } from "./api/settings.js";
 import { registerSidecarRoutes } from "./api/sidecar.js";
 import { registerStateRoutes } from "./api/state.js";
 import { registerTaskRoutes } from "./api/tasks.js";
+import { registerWorkflowRoutes } from "./api/workflows.js";
 import { dbPath } from "./db/index.js";
 import { runMigrations } from "./db/migrations.js";
 import { seed } from "./db/seed.js";
@@ -94,7 +95,7 @@ const orchestrator = new Orchestrator({
 
 registerStateRoutes(server, sidecar);
 registerSettingsRoutes(server, sidecar);
-registerAgentRoutes(server);
+registerAgentRoutes(server, sidecar);
 registerModelRoutes(server);
 registerProviderRoutes(server);
 registerSidecarRoutes(server, sidecar);
@@ -102,6 +103,7 @@ registerEventRoutes(server, bus);
 registerChatRoutes(server, scheduler);
 registerDemandRoutes(server, orchestrator);
 registerTaskRoutes(server, orchestrator);
+registerWorkflowRoutes(server);
 
 server.get("/api/health", async () => ({ ok: true, name: APP_NAME }));
 

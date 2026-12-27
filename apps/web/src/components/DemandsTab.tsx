@@ -156,6 +156,11 @@ export function DemandsTab() {
                       key={task.id}
                       task={task}
                       agentName={agentName(task.agentId)}
+                      stepLabel={
+                        snapshot.workflows.find((wf) => wf.id === demand.workflowId)?.steps.find(
+                          (step) => step.stepKey === task.stepKey,
+                        )?.label
+                      }
                       busy={busyTaskId === task.id}
                       onAction={runTaskAction}
                     />
@@ -173,11 +178,13 @@ export function DemandsTab() {
 function TaskRow({
   task,
   agentName,
+  stepLabel,
   busy,
   onAction,
 }: {
   task: Task;
   agentName: string;
+  stepLabel?: string;
   busy: boolean;
   onAction: (taskId: string, action: string, body?: unknown) => Promise<void>;
 }) {
@@ -189,7 +196,10 @@ function TaskRow({
       <div className="flex items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-2">
           <span className="text-xs font-semibold text-slate-200">{task.stepKey}</span>
-          <span className="truncate text-[11px] text-slate-500">{agentName}</span>
+          <span className="truncate text-[11px] text-slate-500">
+            {agentName}
+            {stepLabel ? <span className="text-slate-400"> · {stepLabel}</span> : null}
+          </span>
         </div>
         <Badge tone={STATUS_TONES[task.status] ?? "neutral"} dot>
           {STATUS_LABELS[task.status] ?? task.status}

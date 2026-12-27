@@ -1124,16 +1124,20 @@ export class Scheduler {
 
     sections.push(`# Demanda: ${demand?.title ?? task.demandId}`);
     if (demand?.description) sections.push(demand.description);
-    sections.push(`## Sua etapa: ${task.stepKey}`);
 
     const workflow = demand?.workflowId ? getWorkflowById(demand.workflowId) : undefined;
     const step = workflow?.steps.find((s) => s.stepKey === task.stepKey);
+    sections.push(
+      `## Sua etapa: ${step?.label ? `${step.label} (${task.stepKey})` : task.stepKey}`,
+    );
+
     if (step && step.dependsOn.length > 0) {
       const all = listTasks(task.demandId);
       const lines = step.dependsOn.map((key) => {
         const dep = all.find((t) => t.stepKey === key);
+        const depLabel = workflow?.steps.find((s) => s.stepKey === key)?.label;
         const res = truncate(dep?.result?.trim() || "(sem resultado registrado)", 2_000);
-        return `- ${key} (${dep?.agentId ?? "sem agente"}): ${res}`;
+        return `- ${key}${depLabel ? ` (${depLabel})` : ""} (${dep?.agentId ?? "sem agente"}): ${res}`;
       });
       sections.push(`## Resultados das etapas anteriores\n${lines.join("\n")}`);
     }

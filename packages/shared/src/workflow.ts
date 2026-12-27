@@ -2,6 +2,8 @@ import { z } from "zod";
 
 export const workflowStepSchema = z.object({
   stepKey: z.string().min(1),
+  // Rótulo curto exibido na UI (ex.: "Analisar escopo") — opcional, legível.
+  label: z.string().max(60).optional(),
   agentId: z.string().min(1),
   dependsOn: z.array(z.string()),
   // true = aprovação humana necessária antes deste step começar.
@@ -75,3 +77,12 @@ export const rejectTaskInputSchema = z.object({
   feedback: z.string().default(""),
 });
 export type RejectTaskInput = z.infer<typeof rejectTaskInputSchema>;
+
+// Salvar uma nova versão do workflow padrão (editor visual): nome opcional
+// (padrão "Fluxo padrão") + steps. Validação estrutural completa (agentes
+// existentes, chaves únicas, sem ciclos) fica no servidor — workflowValidation.
+export const saveWorkflowInputSchema = z.object({
+  name: z.string().trim().min(1).max(80).optional(),
+  steps: z.array(workflowStepSchema).min(1).max(30),
+});
+export type SaveWorkflowInput = z.infer<typeof saveWorkflowInputSchema>;
