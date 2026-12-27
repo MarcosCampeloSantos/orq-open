@@ -1,14 +1,16 @@
 import { useEffect, useState } from "react";
-import { Building2, Cpu, ListChecks, type LucideIcon } from "lucide-react";
+import { Building2, Cpu, ListChecks, Settings, type LucideIcon } from "lucide-react";
 import { Toaster } from "sonner";
 import { ConfirmHost } from "./components/confirm";
 import { APP_NAME } from "@orq-open/shared";
 import { DemandsTab } from "./components/DemandsTab";
+import { MemorySetupModal } from "./components/MemorySetupModal";
 import { ModelsTab } from "./components/ModelsTab";
 import { OfficeTab } from "./components/OfficeTab";
+import { SettingsTab } from "./components/SettingsTab";
 import { useOrqStore } from "./store/useOrqStore";
 
-export type TabId = "escritorio" | "demandas" | "providers";
+export type TabId = "escritorio" | "demandas" | "providers" | "configuracoes";
 
 // Ícones da navegação via lucide (glyphs de texto viraram componentes —
 // mesma biblioteca do resto da UI).
@@ -16,6 +18,7 @@ const TABS: { id: TabId; label: string; icon: LucideIcon }[] = [
   { id: "escritorio", label: "Escritório", icon: Building2 },
   { id: "demandas", label: "Demandas", icon: ListChecks },
   { id: "providers", label: "Providers", icon: Cpu },
+  { id: "configuracoes", label: "Configurações", icon: Settings },
 ];
 
 export default function App() {
@@ -23,6 +26,7 @@ export default function App() {
   const hydrate = useOrqStore((s) => s.hydrate);
   const startEvents = useOrqStore((s) => s.startEvents);
   const connection = useOrqStore((s) => s.connection);
+  const settings = useOrqStore((s) => s.snapshot?.settings);
 
   // Montagem única: hidrata o snapshot e liga o SSE (idempotente — o store
   // ignora startEvents repetido, inclusive sob StrictMode).
@@ -30,6 +34,13 @@ export default function App() {
     void hydrate();
     startEvents();
   }, [hydrate, startEvents]);
+
+  // Modal bloqueante de primeiro acesso: só depois que o snapshot hidratou
+  // (snapshot !== null evita flash durante F5) e o cofre ainda não está
+  // configurado. Não ligo em `hydrating` de propósito: refetches de fundo
+  // (task.updated/handoff) não podem desmontar o modal e perder o caminho
+  // que o usuário está digitando.
+  const showMemorySetup = settings !== undefined && !settings.memoryVaultConfigured;
 
   return (
     <div className="flex h-screen overflow-hidden bg-slate-950 text-slate-100">
@@ -87,7 +98,12 @@ export default function App() {
         {tab === "escritorio" && <OfficeTab />}
         {tab === "demandas" && <DemandsTab />}
         {tab === "providers" && <ModelsTab />}
+        {tab === "configuracoes" && <SettingsTab />}
       </main>
+
+      {/* Modal bloqueante de primeiro acesso (cofre Obsidian): só quando o
+          snapshot hidratou e o cofre ainda não está configurado. */}
+      {showMemorySetup && <MemorySetupModal />}
 
       {/* Toasts (feedback efêmero de ações): casca slate-900 sutil, alinhada ao
           resto do app (tema via variáveis em index.css); sem richColors — a

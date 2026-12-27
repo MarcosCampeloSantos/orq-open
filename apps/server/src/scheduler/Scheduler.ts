@@ -27,6 +27,7 @@ import {
   updateTask,
 } from "../db/tasks.js";
 import { getWorkflowById } from "../db/workflows.js";
+import { defaultPortablePath, getMemoryVaultPath } from "../db/settings.js";
 import type { SidecarEventFrame } from "../opencode/OpencodeAdapter.js";
 import type { OpencodeAdapter } from "../opencode/OpencodeAdapter.js";
 import { getAgentWaiting, setAgentWaiting, type AgentWaitingState } from "../services/agentWaiting.js";
@@ -1142,9 +1143,11 @@ export class Scheduler {
     }
 
     if (agent?.canWriteMemory) {
+      // Cofre Obsidian do usuário (app_settings) com fallback portátil.
+      const vaultPath = getMemoryVaultPath() ?? defaultPortablePath();
       sections.push(
-        "## Memória do projeto\nAo concluir, registre decisões relevantes e aprendizados em `data/memory/` " +
-          "(crie o diretório se não existir).",
+        "## Memória do projeto\nAo concluir, registre decisões relevantes e aprendizados em `" +
+          vaultPath + "` (crie o diretório se não existir).",
       );
     }
 

@@ -7,6 +7,7 @@ import { registerDemandRoutes } from "./api/demands.js";
 import { registerEventRoutes } from "./api/events.js";
 import { registerModelRoutes } from "./api/models.js";
 import { registerProviderRoutes } from "./api/providers.js";
+import { registerSettingsRoutes } from "./api/settings.js";
 import { registerSidecarRoutes } from "./api/sidecar.js";
 import { registerStateRoutes } from "./api/state.js";
 import { registerTaskRoutes } from "./api/tasks.js";
@@ -92,6 +93,7 @@ const orchestrator = new Orchestrator({
 });
 
 registerStateRoutes(server, sidecar);
+registerSettingsRoutes(server, sidecar);
 registerAgentRoutes(server);
 registerModelRoutes(server);
 registerProviderRoutes(server);

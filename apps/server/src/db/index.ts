@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 // Driver: node:sqlite (embutido no Node 22) — zero compilação nativa/prebuild.
 // apps/server/{src|dist}/db -> raiz do projeto
 const here = dirname(fileURLToPath(import.meta.url));
-const projectRoot = resolve(here, "..", "..", "..", "..");
+export const projectRoot = resolve(here, "..", "..", "..", "..");
 
 export const dbPath = join(projectRoot, "data", "orq-open.db");
 

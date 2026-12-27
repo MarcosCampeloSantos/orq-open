@@ -6,6 +6,7 @@ import {
   waitingReasonSchema,
 } from "./agents.js";
 import { providerPublicSchema } from "./providers.js";
+import { appSettingsSchema } from "./settings.js";
 import { demandSchema, taskSchema, taskStatusSchema, workflowSchema } from "./workflow.js";
 
 // Snapshot completo do estado da aplicação (também usado por GET /api/state).
@@ -17,6 +18,8 @@ export const appStateSnapshotSchema = z.object({
   workflows: z.array(workflowSchema),
   demands: z.array(demandSchema),
   tasks: z.array(taskSchema),
+  // Configurações do app (cofre Obsidian + regras gerais) — checagem passiva.
+  settings: appSettingsSchema,
 });
 export type AppStateSnapshot = z.infer<typeof appStateSnapshotSchema>;
 

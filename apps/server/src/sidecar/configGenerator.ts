@@ -2,6 +2,8 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "
 import { join } from "node:path";
 import type { ProviderModel } from "@orq-open/shared";
 import { listAgents } from "../db/agents.js";
+import { getGlobalAgentRules } from "../db/settings.js";
+import { composeAgentSystemPrompt } from "../services/memoryVault.js";
 
 // A config isolada (<home>/config/opencode/opencode.json) é a FONTE ÚNICA de
 // provedores/modelos: o app faz read-modify-write neste arquivo (nunca
@@ -96,9 +98,15 @@ export function ensureIsolatedConfig(homeDir: string): { created: boolean; path:
 // Espelha a seção "agents" a partir do SQLite (read-modify-write: preserva
 // "providers" e quaisquer outras chaves do arquivo). Retorna false se a
 // config ainda não existe (ensureIsolatedConfig cuida disso no start).
+//
+// Regras gerais do operador (app_settings.global_agent_rules) são compostas
+// AQUI no system de cada agente — valem em todos os turnos (chat manual e
+// demandas), com hot-reload pelo motor (~1,5s). O systemPrompt no SQLite NÃO
+// é alterado e o texto NÃO é duplicado em buildTaskPrompt.
 export function syncAgentsSection(homeDir: string): boolean {
   const doc = readIsolatedConfig(homeDir);
   if (doc === null) return false;
+  const globalRules = getGlobalAgentRules();
   const agents: Record<string, EncodedAgent> = {};
   // Todos os agentes do SQLite (inclusive desabilitados: o gate de execução é
   // do scheduler; a config só define comportamento quando o agente é usado).
@@ -106,10 +114,39 @@ export function syncAgentsSection(homeDir: string): boolean {
     agents[agent.id] = {
       description: agent.roleTitle || agent.name,
       mode: "primary",
-      system: agent.systemPrompt,
+      system: composeAgentSystemPrompt(agent.systemPrompt, globalRules),
     };
   }
   doc.agents = agents;
+  writeIsolatedConfig(homeDir, doc);
+  return true;
+}
+
+// Regra de permissão do motor (V2: chave top-level "permissions" = array
+// ordenado de {action, resource, effect}; a última regra que casa vence).
+export type PermissionRule = { action: string; resource: string; effect: string };
+
+// Sincroniza a permissão de diretório externo do motor com o cofre atual.
+// O cofre do usuário fica FORA do workspace do motor
+// (<raiz>/data/opencode-home/workspace — cwd do spawn), logo o agente
+// precisa de allow explícito "external_directory" para ler/escrever notas.
+// Read-modify-write: remove apenas regras external_directory antigas (não
+// acumula paths velhos quando o cofre muda) e preserva as demais chaves.
+// vaultPath === null remove a regra (cofre não configurado).
+export function syncVaultPermission(homeDir: string, vaultPath: string | null): boolean {
+  const doc = readIsolatedConfig(homeDir);
+  if (doc === null) return false;
+  const existing: unknown[] = Array.isArray(doc.permissions) ? doc.permissions : [];
+  const kept = existing.filter((rule) => {
+    if (typeof rule !== "object" || rule === null) return true;
+    return (rule as Record<string, unknown>).action !== "external_directory";
+  });
+  if (vaultPath !== null) {
+    kept.push({ action: "external_directory", resource: vaultPath, effect: "allow" });
+  }
+  const record = doc as Record<string, unknown>;
+  if (kept.length === 0) delete record.permissions;
+  else record.permissions = kept;
   writeIsolatedConfig(homeDir, doc);
   return true;
 }

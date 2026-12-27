@@ -5,6 +5,7 @@ import {
 } from "@orq-open/shared";
 import { listProviderPublic } from "../services/modelCatalog.js";
 import { queryAll } from "./index.js";
+import { getSettingsSnapshot } from "./settings.js";
 import {
   toAgentConfig,
   toDemand,
@@ -45,5 +46,7 @@ export async function buildStateSnapshot(): Promise<AppStateSnapshot> {
       toDemand,
     ),
     tasks: queryAll<TaskRow>(`SELECT ${TASK_COLUMNS} FROM tasks ORDER BY rowid`).map(toTask),
+    // Checagem 100% passiva do cofre (fs.stat/fs.access — nunca cria arquivo).
+    settings: getSettingsSnapshot(),
   };
 }

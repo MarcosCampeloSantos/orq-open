@@ -131,6 +131,19 @@ function upV7(): void {
   addColumn("chat_messages", "queue_wait_ms", "INTEGER");
 }
 
+// v8: configurações do app (aba Configurações) — tabela app_settings guarda
+// pares chave/valor (memory_vault_path, global_agent_rules). Idempotente:
+// CREATE TABLE IF NOT EXISTS.
+function upV8(): void {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS app_settings (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+  `);
+}
+
 const migrations: Migration[] = [
   {
     version: 1,
@@ -237,6 +250,11 @@ const migrations: Migration[] = [
     version: 7,
     name: "chat_activity_v7",
     up: upV7,
+  },
+  {
+    version: 8,
+    name: "app_settings_v8",
+    up: upV8,
   },
 ];
 
