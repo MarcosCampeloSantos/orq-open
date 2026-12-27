@@ -4,10 +4,10 @@ import type { AgentConfig, WaitingReason } from "@orq-open/shared";
 import { postJson } from "../../api";
 
 // Banner de espera ao vivo do agente (faixa destacada no header do chat):
-// fila / dependência / aprovação / subagentes / permissão / pergunta. Aparece
-// quando o scheduler publica waitingReason (evento agent.state via SSE, ou
-// snapshot inicial) e some quando o agente retoma — a mensagem-base volta ao
-// subtítulo do header.
+// fila / dependência / aprovação / delegação / subagentes / permissão /
+// pergunta. Aparece quando o scheduler publica waitingReason (evento
+// agent.state via SSE, ou snapshot inicial) e some quando o agente retoma —
+// a mensagem-base volta ao subtítulo do header.
 // Texto 100% humano: a mensagem já vem pronta do servidor (waitingMessages.ts);
 // aqui só o tom/cor por motivo. Sem termos internos de infraestrutura.
 // Fase 3: quando o motivo é 'approval' e há waitingTaskId, oferece Aprovar/
@@ -29,6 +29,13 @@ const WAITING_META: Record<WaitingReason, { label: string; strip: string; dot: s
     label: "aprovação",
     strip: "border-amber-400/20 bg-amber-400/[0.06] text-amber-200/90",
     dot: "bg-amber-400",
+  },
+  // Delegação pendente: a origem encerrou o turno esperando outro agente
+  // responder (tool `delegar`). Verde = colaboração em andamento.
+  delegation: {
+    label: "delegação",
+    strip: "border-emerald-400/20 bg-emerald-400/[0.06] text-emerald-200/90",
+    dot: "bg-emerald-400",
   },
   subagent: {
     label: "subagentes",

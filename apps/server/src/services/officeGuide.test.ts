@@ -15,6 +15,9 @@ test("buildOfficeGuide: cabeçalho + as 4 tools + regra do 'origem'", () => {
   // Regras de uso: origem = próprio id; encerrou o turno após pedir aprovação.
   assert.ok(guide.includes("origem"));
   assert.ok(guide.includes("ENCERRE"));
+  // Delegação tem caminho de volta documentado: o resultado volta ao origem
+  // (nova mensagem no chat) e o guia manda encerrar o turno após delegar.
+  assert.ok(guide.includes("resultado volta"));
   // Sem termo interno (case-insensitive).
   const lower = guide.toLowerCase();
   for (const forbidden of ["motor", "side-car", "provider", "json-rpc", "sqlite", "scheduler"]) {

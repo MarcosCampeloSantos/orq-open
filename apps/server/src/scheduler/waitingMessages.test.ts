@@ -4,6 +4,8 @@ import {
   formatApprovalMessage,
   formatApprovalReplyMessage,
   formatDependencyMessage,
+  formatDelegationMessage,
+  formatDelegationReplyMessage,
   formatPermissionMessage,
   formatQuestionMessage,
   formatQueueMessage,
@@ -23,6 +25,14 @@ test("fila: mensagem com e sem agente segurando a vaga", () => {
 
 test("dependência: aguardando o agente upstream concluir", () => {
   assert.equal(formatDependencyMessage("produto"), "aguardando produto concluir");
+});
+
+test("delegação: aguardando o alvo responder (singular/plural)", () => {
+  assert.equal(formatDelegationMessage("devops"), "aguardando devops responder");
+  assert.equal(formatDelegationMessage(null), "aguardando outro agente responder");
+  // Mais de um alvo: texto plural, sem nome.
+  assert.equal(formatDelegationMessage("devops", 2), "aguardando 2 agentes responderem");
+  assert.equal(formatDelegationMessage(null, 3), "aguardando 3 agentes responderem");
 });
 
 test("aprovação: gate humano", () => {
@@ -70,4 +80,36 @@ test("resposta de aprovação inline: decisão + feedback opcional + truncamento
   // Exatamente 200: sem truncamento.
   const exata = "y".repeat(200);
   assert.ok(formatApprovalReplyMessage(exata, "aprovada").includes(`"${exata}"`));
+});
+
+test("retorno de delegação: done/erro/interrupção/devolveu-nada", () => {
+  assert.equal(
+    formatDelegationReplyMessage("devops", { kind: "done", text: "clonei o repositório" }),
+    "retorno da delegação feita a devops:\n\nclonei o repositório",
+  );
+  assert.equal(
+    formatDelegationReplyMessage("devops", { kind: "done", text: null }),
+    "retorno da delegação feita a devops: o agente não devolveu texto.",
+  );
+  // Texto só espaços: mesmo caminho de 'não devolveu texto'.
+  assert.equal(
+    formatDelegationReplyMessage("devops", { kind: "done", text: "   " }),
+    "retorno da delegação feita a devops: o agente não devolveu texto.",
+  );
+  assert.equal(
+    formatDelegationReplyMessage("devops", { kind: "error", error: "motor fora do ar" }),
+    "retorno da delegação feita a devops: falhou — motor fora do ar",
+  );
+  assert.equal(
+    formatDelegationReplyMessage("devops", { kind: "interrupted" }),
+    "retorno da delegação feita a devops: a tarefa foi interrompida pelo usuário.",
+  );
+});
+
+test("retorno de delegação: truncamento do resultado em 2000 chars", () => {
+  const curta = formatDelegationReplyMessage("qa", { kind: "done", text: "z".repeat(2000) });
+  assert.ok(curta.endsWith("z".repeat(2000)), "exatamente 2000: sem truncamento");
+  const longa = formatDelegationReplyMessage("qa", { kind: "done", text: "z".repeat(2100) });
+  assert.ok(longa.includes("z".repeat(2000)), "mantém os primeiros 2000 chars");
+  assert.ok(longa.endsWith("…"), "… no fim");
 });

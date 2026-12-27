@@ -75,7 +75,7 @@ const OFFICE_TOOLS = [
   {
     name: "delegar",
     description:
-      "Delega uma tarefa a outro agente da equipe: o destinatário recebe a mensagem e trabalha nela como um chat normal. 'origem' é sempre o SEU próprio id.",
+      "Delega uma tarefa a outro agente da equipe: o destinatário recebe a mensagem e trabalha nela como um chat normal. Em seguida ENCERRE o seu turno — o resultado volta como nova mensagem no seu chat quando o destinatário terminar (ou falhar). 'origem' é sempre o SEU próprio id.",
     inputSchema: {
       type: "object",
       properties: {

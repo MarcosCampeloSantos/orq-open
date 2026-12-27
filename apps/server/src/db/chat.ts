@@ -30,6 +30,27 @@ export function listPendingChatMessages(): ChatMessage[] {
   return rows.map(toChatMessage);
 }
 
+// Delegações pendentes (origem -> alvo): mensagens user criadas pela tool
+// `delegar` (origin_agent_id preenchido) que o alvo AINDA não processou
+// (status 'pending' cobre fila E turno em andamento). Base da espera
+// 'delegation' do scheduler — derivada do SQLite a cada tick, sobrevive a
+// restart (sem tracker em memória). Agrupada por par (origem, alvo).
+export type PendingDelegation = { originAgentId: string; targetAgentId: string; count: number };
+
+export function listPendingDelegations(): PendingDelegation[] {
+  const rows = queryAll<{ origin_agent_id: string; agent_id: string; n: number }>(
+    `SELECT origin_agent_id, agent_id, COUNT(*) AS n
+       FROM chat_messages
+      WHERE role = 'user' AND status = 'pending' AND origin_agent_id IS NOT NULL
+      GROUP BY origin_agent_id, agent_id`,
+  );
+  return rows.map((row) => ({
+    originAgentId: row.origin_agent_id,
+    targetAgentId: row.agent_id,
+    count: Number(row.n),
+  }));
+}
+
 // originAgentId (v9): agente que delegou a mensagem (tool `delegar` do MCP
 // office) — gravado em origin_agent_id; mensagens humanas diretas passam null.
 export function createUserChatMessage(

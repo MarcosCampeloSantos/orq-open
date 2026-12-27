@@ -22,7 +22,10 @@ export type DeskPosition = z.infer<typeof deskPositionSchema>;
 // Motivo pelo qual o agente está parado esperando (exibição ao vivo no chat):
 // fila (semáforo do provider), dependência (etapa upstream), aprovação (gate),
 // subagentes (sessões filhas em execução), permissão (demanda de permissão do
-// motor) ou pergunta (formulário pendente). Em memória — sem coluna SQLite.
+// motor), pergunta (formulário pendente) ou delegação (mensagem criada pela
+// tool `delegar` ainda não processada pelo alvo — o resultado volta como nova
+// mensagem no chat da origem quando o turno do alvo termina). Em memória —
+// sem coluna SQLite (a espera por delegação é re-derivada de chat_messages).
 export const waitingReasonSchema = z.enum([
   "queue",
   "dependency",
@@ -30,6 +33,7 @@ export const waitingReasonSchema = z.enum([
   "subagent",
   "permission",
   "question",
+  "delegation",
 ]);
 export type WaitingReason = z.infer<typeof waitingReasonSchema>;
 
