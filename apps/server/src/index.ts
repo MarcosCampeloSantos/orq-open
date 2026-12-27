@@ -7,6 +7,7 @@ import { registerChatRoutes } from "./api/chat.js";
 import { registerDemandRoutes } from "./api/demands.js";
 import { registerEventRoutes } from "./api/events.js";
 import { registerModelRoutes } from "./api/models.js";
+import { registerOfficeMcpRoutes } from "./api/officeMcp.js";
 import { registerPermissionRoutes } from "./api/permissions.js";
 import { registerProviderRoutes } from "./api/providers.js";
 import { registerSettingsRoutes } from "./api/settings.js";
@@ -14,6 +15,8 @@ import { registerSidecarRoutes } from "./api/sidecar.js";
 import { registerStateRoutes } from "./api/state.js";
 import { registerTaskRoutes } from "./api/tasks.js";
 import { registerWorkflowRoutes } from "./api/workflows.js";
+import { getAgentById, listAgents } from "./db/agents.js";
+import { listDemands } from "./db/demands.js";
 import { dbPath, projectRoot } from "./db/index.js";
 import { runMigrations } from "./db/migrations.js";
 import { seed } from "./db/seed.js";
@@ -121,6 +124,16 @@ registerProviderRoutes(server);
 registerSidecarRoutes(server, sidecar);
 registerEventRoutes(server, bus, scheduler);
 registerChatRoutes(server, scheduler);
+// Servidor MCP office (Bloco 1): /mcp/office — JSON-RPC stateless com Bearer
+// efêmero (token singleton do módulo; o MESMO valor é gravado na config
+// isolada pelo sidecar.start via syncOfficeMcpConfig). Deps: scheduler
+// (delegateMessage/requestApproval) + fontes SQLite de agentes/demandas.
+registerOfficeMcpRoutes(server, {
+  scheduler,
+  listAgents,
+  listDemands,
+  getAgent: getAgentById,
+});
 registerPermissionRoutes(server, sidecar);
 registerDemandRoutes(server, orchestrator);
 registerTaskRoutes(server, orchestrator);

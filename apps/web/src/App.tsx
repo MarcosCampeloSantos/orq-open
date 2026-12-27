@@ -1,22 +1,22 @@
 import { useEffect, useState } from "react";
-import { Building2, Cpu, ListChecks, Settings, type LucideIcon } from "lucide-react";
+import { Building2, Cpu, Settings, type LucideIcon } from "lucide-react";
 import { Toaster } from "sonner";
 import { ConfirmHost } from "./components/confirm";
 import { APP_NAME } from "@orq-open/shared";
-import { DemandsTab } from "./components/DemandsTab";
 import { MemorySetupModal } from "./components/MemorySetupModal";
 import { ModelsTab } from "./components/ModelsTab";
 import { OfficeTab } from "./components/OfficeTab";
 import { SettingsTab } from "./components/SettingsTab";
 import { useOrqStore } from "./store/useOrqStore";
 
-export type TabId = "escritorio" | "demandas" | "providers" | "configuracoes";
+export type TabId = "escritorio" | "providers" | "configuracoes";
 
 // Ícones da navegação via lucide (glyphs de texto viraram componentes —
-// mesma biblioteca do resto da UI).
+// mesma biblioteca do resto da UI). A aba Demandas saiu do fluxo do produto:
+// demandas nascem e avançam pelo chat do Tech Lead (as rotas antigas do
+// backend ficam intactas por segurança).
 const TABS: { id: TabId; label: string; icon: LucideIcon }[] = [
   { id: "escritorio", label: "Escritório", icon: Building2 },
-  { id: "demandas", label: "Demandas", icon: ListChecks },
   { id: "providers", label: "Providers", icon: Cpu },
   { id: "configuracoes", label: "Configurações", icon: Settings },
 ];
@@ -96,7 +96,6 @@ export default function App() {
       {/* Conteúdo da aba ativa */}
       <main className="flex-1 overflow-y-auto p-6">
         {tab === "escritorio" && <OfficeTab />}
-        {tab === "demandas" && <DemandsTab />}
         {tab === "providers" && <ModelsTab />}
         {tab === "configuracoes" && <SettingsTab />}
       </main>

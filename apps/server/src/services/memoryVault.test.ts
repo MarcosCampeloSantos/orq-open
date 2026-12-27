@@ -234,3 +234,24 @@ test("composeAgentSystemPrompt: guardrails de runtime (3º parâmetro) vêm depo
   assert.ok(composed.includes("## Regras gerais do operador"));
   assert.ok(composed.indexOf("- Regra A") < composed.indexOf("## Guardrails"));
 });
+
+test("composeAgentSystemPrompt: guia da equipe (4º parâmetro) entre regras e guardrails", () => {
+  const base = "Você é o agente X.";
+  // Default "": composição idêntica à de 3 parâmetros (retrocompatibilidade).
+  assert.equal(
+    composeAgentSystemPrompt(base, "- Regra A", "## Guardrails"),
+    composeAgentSystemPrompt(base, "- Regra A", "## Guardrails", ""),
+  );
+  // Ordem fixa: prompt -> regras -> guia -> guardrails.
+  const composed = composeAgentSystemPrompt(
+    base,
+    "- Regra A",
+    "## Guardrails",
+    "## Guia de fluxo da equipe",
+  );
+  assert.ok(composed.startsWith(base));
+  assert.ok(composed.indexOf("- Regra A") < composed.indexOf("## Guia de fluxo da equipe"));
+  assert.ok(composed.indexOf("## Guia de fluxo da equipe") < composed.indexOf("## Guardrails"));
+  // Só guia (sem regras/guardrails): prompt + guia, sem seções vazias.
+  assert.equal(composeAgentSystemPrompt(base, "", "", "## Guia"), `${base}\n\n## Guia`);
+});

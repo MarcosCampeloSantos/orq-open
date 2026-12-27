@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import type { PermissionRequest, QuestionForm } from "@orq-open/shared";
+import type { ApprovalRequest, PermissionRequest, QuestionForm } from "@orq-open/shared";
+import type { AgentWaitingState } from "../services/agentWaiting.js";
 import { InteractionTracker, resolveEffectiveWaitingState } from "./interactionTracker.js";
 
 // Interações ao vivo (permissões + perguntas): buckets por agente, índice por
@@ -30,6 +31,18 @@ function form(overrides: Partial<QuestionForm> = {}): QuestionForm {
     title: overrides.title ?? "Qual ambiente?",
     fields: overrides.fields ?? [],
     directory: overrides.directory ?? "C:/repo",
+  };
+}
+
+function approval(overrides: Partial<ApprovalRequest> = {}): ApprovalRequest {
+  return {
+    id: overrides.id ?? `appr_${Math.random().toString(36).slice(2)}`,
+    agentId: overrides.agentId ?? "ag1",
+    sessionId: overrides.sessionId ?? null,
+    pergunta: overrides.pergunta ?? "Pode publicar?",
+    contexto: overrides.contexto ?? null,
+    directory: overrides.directory ?? null,
+    createdAt: overrides.createdAt ?? "2026-01-01T00:00:00.000Z",
   };
 }
 
@@ -222,4 +235,79 @@ test("resolveEffectiveWaitingState: determinística (mesmos inputs, mesma saída
     baseState: null,
   });
   assert.equal(questOnly.waiting?.message, "aguardando sua resposta");
+});
+
+// ---- aprovação inline (MCP office `pedir_aprovacao`) -----------------------
+
+test("resolveEffectiveWaitingState: aprovação inline (taskId null) e prioridade", () => {
+  const appr = approval();
+  const baseFila: AgentWaitingState = {
+    reason: "queue",
+    forAgentId: null,
+    taskId: null,
+    message: "na fila — aguardando vaga no provider",
+  };
+
+  // Só aprovação: reason 'approval' com taskId NULL (não é gate de task —
+  // distinto do approval de baseState, que carrega taskId).
+  const only = resolveEffectiveWaitingState({
+    permissions: [],
+    forms: [],
+    approvals: [appr],
+    runningSubagentsCount: 0,
+    baseState: null,
+  });
+  assert.equal(only.waiting?.reason, "approval");
+  assert.equal(only.waiting?.taskId, null);
+  assert.equal(only.waiting?.message, "aguardando sua aprovação");
+
+  // Tudo pendente: permissão > aprovação inline.
+  const permWins = resolveEffectiveWaitingState({
+    permissions: [permission()],
+    forms: [form()],
+    approvals: [appr],
+    runningSubagentsCount: 2,
+    baseState: baseFila,
+  });
+  assert.equal(permWins.waiting?.reason, "permission");
+
+  // Sem permissão: aprovação > pergunta > subagente.
+  const apprWins = resolveEffectiveWaitingState({
+    permissions: [],
+    forms: [form()],
+    approvals: [appr],
+    runningSubagentsCount: 2,
+    baseState: baseFila,
+  });
+  assert.equal(apprWins.waiting?.reason, "approval");
+
+  // Aprovação vence o estado base (fila).
+  const overBase = resolveEffectiveWaitingState({
+    permissions: [],
+    forms: [],
+    approvals: [appr],
+    runningSubagentsCount: 0,
+    baseState: baseFila,
+  });
+  assert.equal(overBase.waiting?.reason, "approval");
+
+  // Retrocompatibilidade: campo 'approvals' opcional — sem ele, o resto da
+  // prioridade vale (permissão > pergunta > subagente > base).
+  const noApprovalsField = resolveEffectiveWaitingState({
+    permissions: [],
+    forms: [],
+    runningSubagentsCount: 0,
+    baseState: baseFila,
+  });
+  assert.equal(noApprovalsField.waiting, baseFila);
+
+  // Lista vazia explícita: mesmo comportamento (cai no estado base).
+  const emptyList = resolveEffectiveWaitingState({
+    permissions: [],
+    forms: [],
+    approvals: [],
+    runningSubagentsCount: 0,
+    baseState: baseFila,
+  });
+  assert.equal(emptyList.waiting, baseFila);
 });

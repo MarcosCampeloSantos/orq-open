@@ -5,7 +5,7 @@ import { toChatMessage, type ChatMessageRow } from "./mappers.js";
 
 const CHAT_COLUMNS = `id, agent_id, role, content, status, directory, created_at,
   reasoning, tokens_input, tokens_output, tokens_reasoning, tokens_cache_read, tokens_total,
-  activities_json, duration_ms, queue_wait_ms`;
+  activities_json, duration_ms, queue_wait_ms, origin_agent_id`;
 
 export function listChatMessages(agentId: string): ChatMessage[] {
   const rows = queryAll<ChatMessageRow>(
@@ -30,21 +30,47 @@ export function listPendingChatMessages(): ChatMessage[] {
   return rows.map(toChatMessage);
 }
 
+// Delegações pendentes (origem -> alvo): mensagens user criadas pela tool
+// `delegar` (origin_agent_id preenchido) que o alvo AINDA não processou
+// (status 'pending' cobre fila E turno em andamento). Base da espera
+// 'delegation' do scheduler — derivada do SQLite a cada tick, sobrevive a
+// restart (sem tracker em memória). Agrupada por par (origem, alvo).
+export type PendingDelegation = { originAgentId: string; targetAgentId: string; count: number };
+
+export function listPendingDelegations(): PendingDelegation[] {
+  const rows = queryAll<{ origin_agent_id: string; agent_id: string; n: number }>(
+    `SELECT origin_agent_id, agent_id, COUNT(*) AS n
+       FROM chat_messages
+      WHERE role = 'user' AND status = 'pending' AND origin_agent_id IS NOT NULL
+      GROUP BY origin_agent_id, agent_id`,
+  );
+  return rows.map((row) => ({
+    originAgentId: row.origin_agent_id,
+    targetAgentId: row.agent_id,
+    count: Number(row.n),
+  }));
+}
+
+// originAgentId (v9): agente que delegou a mensagem (tool `delegar` do MCP
+// office) — gravado em origin_agent_id; mensagens humanas diretas passam null.
 export function createUserChatMessage(
   agentId: string,
   content: string,
   directory?: string | null,
+  originAgentId?: string | null,
 ): ChatMessage {
   const id = `chat_${randomUUID()}`;
   const now = new Date().toISOString();
   queryRun(
-    `INSERT INTO chat_messages (id, agent_id, role, content, status, directory, created_at)
-     VALUES (?, ?, 'user', ?, 'pending', ?, ?)`,
+    `INSERT INTO chat_messages (id, agent_id, role, content, status, directory, created_at,
+       origin_agent_id)
+     VALUES (?, ?, 'user', ?, 'pending', ?, ?, ?)`,
     id,
     agentId,
     content,
     directory ?? null,
     now,
+    originAgentId ?? null,
   );
   const created = getChatMessage(id);
   if (!created) throw new Error(`Falha ao criar mensagem de chat para '${agentId}'`);

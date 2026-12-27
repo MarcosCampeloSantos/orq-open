@@ -9,10 +9,14 @@ import { GITHUB_SECRET_NAME, readSecret } from "../services/secretStore.js";
 import {
   ensureIsolatedConfig,
   syncAgentsSection,
+  syncOfficeMcpConfig,
+  syncOfficeToolPermissions,
   syncProtectedDataPermissions,
   syncVaultPermission,
 } from "./configGenerator.js";
+import { officeMcpUrl } from "./officeMcpConfig.js";
 import { extraAllowDirsFromEnv } from "./permissions.js";
+import { getOfficeMcpToken } from "../api/officeMcp.js";
 import type { RuntimeGuardrailContext } from "./runtimeGuardrails.js";
 
 export type BinarySource = "portable" | "env" | "path";
@@ -197,6 +201,15 @@ export class SidecarManager {
       // chats). Idempotente (applyProtectedDataPermissions): roda a cada
       // start/restart; dataDir é estrutural (<raiz>/data).
       syncProtectedDataPermissions(this.homeDir, join(this.projectRoot, "data"));
+      // Servidor MCP office (Bloco 1): cliente remoto apontando para
+      // /mcp/office do app, com o token efêmero do processo (getOfficeMcpToken
+      // — singleton preguiçoso, o MESMO valor exigido pelas rotas de
+      // /mcp/office). Só com apiPort conhecido (sempre no boot do index.ts).
+      if (this.apiPort !== null) {
+        syncOfficeMcpConfig(this.homeDir, officeMcpUrl(this.apiPort), getOfficeMcpToken());
+        // Permissão das tools office_* (pré-aprova as chamadas MCP).
+        syncOfficeToolPermissions(this.homeDir);
+      }
     } catch (error) {
       this.lastError = `falha ao preparar config isolada: ${String(error)}`;
       this.logger.error(this.lastError);

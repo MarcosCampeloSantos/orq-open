@@ -1,4 +1,5 @@
 import {
+  approvalReplyInputSchema,
   chatInputSchema,
   formReplyInputSchema,
   permissionReplyInputSchema,
@@ -58,6 +59,10 @@ function resolveContextLimit(providerId: string | null, modelId: string | null):
 //   de permissão do motor (once/always/reject; posse validada no tracker).
 // - POST /api/agents/:id/forms/:formId/reply -> responde uma pergunta (form)
 //   do motor (answer = Record<key, Form.Value>).
+// - POST /api/agents/:id/approvals/:approvalId/reply -> responde uma aprovação
+//   inline (tool `pedir_aprovacao` do MCP office; aprovada/rejeitada +
+//   feedback) — resolve + grava a decisão como mensagem + enfileira novo
+//   turno na MESMA sessão do agente.
 export function registerChatRoutes(app: FastifyInstance, scheduler: Scheduler): void {
   app.get<{ Params: { id: string } }>("/api/agents/:id/chat", async (request, reply) => {
     const agent = getAgentById(request.params.id);
@@ -76,6 +81,7 @@ export function registerChatRoutes(app: FastifyInstance, scheduler: Scheduler): 
       subagents: scheduler.listSubagents(request.params.id),
       pendingPermissions: interactions.permissions,
       pendingForms: interactions.forms,
+      pendingApprovals: interactions.approvals,
       context: {
         usedTokens: computeUsedTokens(messages),
         limit: resolveContextLimit(agent.providerId, agent.modelId),
@@ -180,6 +186,27 @@ export function registerChatRoutes(app: FastifyInstance, scheduler: Scheduler): 
       if (!parsed.success) return invalidPayload(reply, parsed.error);
 
       const result = await scheduler.replyForm(request.params.id, request.params.formId, parsed.data);
+      if (!result.ok) return reply.code(result.status).send({ error: result.error });
+      return { ok: true };
+    },
+  );
+
+  // Resposta de aprovação inline (approval.requested — tool `pedir_aprovacao`
+  // do servidor MCP office): decisão aprovada/rejeitada + feedback opcional
+  // (vira contexto do novo turno). Posse validada pelo scheduler -> 404
+  // limpo. Resolve + grava a decisão como mensagem de chat + enfileira novo
+  // turno na MESMA sessão do agente (sem chamada ao motor — nunca 409/502).
+  app.post<{ Params: { id: string; approvalId: string } }>(
+    "/api/agents/:id/approvals/:approvalId/reply",
+    async (request, reply) => {
+      const agent = getAgentById(request.params.id);
+      if (!agent) {
+        return reply.code(404).send({ error: `Agente '${request.params.id}' não encontrado` });
+      }
+      const parsed = approvalReplyInputSchema.safeParse(request.body);
+      if (!parsed.success) return invalidPayload(reply, parsed.error);
+
+      const result = scheduler.replyApproval(request.params.id, request.params.approvalId, parsed.data);
       if (!result.ok) return reply.code(result.status).send({ error: result.error });
       return { ok: true };
     },

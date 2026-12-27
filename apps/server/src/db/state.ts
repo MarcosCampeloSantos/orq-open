@@ -2,6 +2,7 @@ import {
   APP_NAME,
   SCHEMA_VERSION,
   type AppStateSnapshot,
+  type ApprovalRequest,
   type PermissionRequest,
   type QuestionForm,
 } from "@orq-open/shared";
@@ -35,6 +36,9 @@ const TASK_COLUMNS = `id, demand_id, step_key, agent_id, status, result, priorit
 export type SnapshotInteractions = {
   pendingPermissions: Record<string, PermissionRequest[]>;
   pendingForms: Record<string, QuestionForm[]>;
+  // Aprovações inline (approvalTracker.ts — MCP office `pedir_aprovacao`):
+  // sobrevivem ao fim do turno até resposta humana; voláteis no restart.
+  pendingApprovals: Record<string, ApprovalRequest[]>;
 };
 
 // v3: providers NÃO vêm mais do SQLite — a fonte única é a config isolada do
@@ -43,7 +47,11 @@ export type SnapshotInteractions = {
 export async function buildStateSnapshot(
   interactions?: () => SnapshotInteractions,
 ): Promise<AppStateSnapshot> {
-  const live = interactions?.() ?? { pendingPermissions: {}, pendingForms: {} };
+  const live = interactions?.() ?? {
+    pendingPermissions: {},
+    pendingForms: {},
+    pendingApprovals: {},
+  };
   return {
     appName: APP_NAME,
     schemaVersion: SCHEMA_VERSION,
@@ -60,8 +68,10 @@ export async function buildStateSnapshot(
     tasks: queryAll<TaskRow>(`SELECT ${TASK_COLUMNS} FROM tasks ORDER BY rowid`).map(toTask),
     // Checagem 100% passiva do cofre (fs.stat/fs.access — nunca cria arquivo).
     settings: getSettingsSnapshot(),
-    // Interações ao vivo (memória do scheduler — interactionTracker.ts).
+    // Interações ao vivo (memória do scheduler — interactionTracker.ts +
+    // approvalTracker.ts).
     pendingPermissions: live.pendingPermissions,
     pendingForms: live.pendingForms,
+    pendingApprovals: live.pendingApprovals,
   };
 }

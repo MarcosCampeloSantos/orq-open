@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { applyDirectoryPermissions, applyProtectedDataPermissions, extraAllowDirsFromEnv } from "./permissions.js";
+import {
+  applyDirectoryPermissions,
+  applyOfficeToolPermissions,
+  applyProtectedDataPermissions,
+  buildOfficeToolPermissions,
+  extraAllowDirsFromEnv,
+} from "./permissions.js";
 import { buildProtectedDataPermissions } from "./runtimeGuardrails.js";
 
 type Rule = { action: string; resource: string; effect: string };
@@ -92,4 +98,41 @@ test("applyProtectedDataPermissions: match case-insensitive remove as geradas ve
   applyProtectedDataPermissions(doc, buildProtectedDataPermissions("d:\\proj\\data"));
   const kept = rulesOf(doc);
   assert.equal(kept.length, buildProtectedDataPermissions("d:\\proj\\data").length);
+});
+
+test("buildOfficeToolPermissions: regra office_* allow (pré-aprova as tools MCP)", () => {
+  assert.deepEqual(buildOfficeToolPermissions(), [
+    { action: "office_*", resource: "*", effect: "allow" },
+  ]);
+});
+
+test("applyOfficeToolPermissions: reinsere no fim, idempotente, preserva alheias", () => {
+  const doc: Record<string, unknown> = {
+    permissions: [
+      { action: "external_directory", resource: "E:\\vault", effect: "allow" },
+      { action: "browser", resource: "*", effect: "deny" },
+    ],
+  };
+  applyOfficeToolPermissions(doc);
+  applyOfficeToolPermissions(doc); // re-sync: não acumula
+  const kept = rulesOf(doc);
+  assert.equal(kept.length, 3);
+  assert.deepEqual(kept[0], { action: "external_directory", resource: "E:\\vault", effect: "allow" });
+  assert.deepEqual(kept[1], { action: "browser", resource: "*", effect: "deny" });
+  // Regra office no FIM (a última regra que casa vence).
+  assert.deepEqual(kept[2], { action: "office_*", resource: "*", effect: "allow" });
+});
+
+test("applyOfficeToolPermissions: remove família office_ antiga (substitui)", () => {
+  const doc: Record<string, unknown> = {
+    permissions: [
+      { action: "office_legado", resource: "x", effect: "allow" },
+      { action: "bash", resource: "*", effect: "ask" },
+    ],
+  };
+  applyOfficeToolPermissions(doc);
+  assert.deepEqual(rulesOf(doc), [
+    { action: "bash", resource: "*", effect: "ask" },
+    { action: "office_*", resource: "*", effect: "allow" },
+  ]);
 });

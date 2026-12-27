@@ -1,6 +1,9 @@
+import { randomUUID } from "node:crypto";
 import type {
   AgentConfig,
   AgentState,
+  ApprovalReplyInput,
+  ApprovalRequest,
   ChatActivityItem,
   ChatMessage,
   FormReplyInput,
@@ -15,10 +18,13 @@ import type {
 import { getAgentById, getAgentRuntime, listAgents, setAgentRuntime } from "../db/agents.js";
 import {
   createAssistantChatMessage,
+  createUserChatMessage,
   createSystemChatMessage,
   getChatMessage,
   listPendingChatMessages,
+  listPendingDelegations,
   setChatMessageStatus,
+  type PendingDelegation,
 } from "../db/chat.js";
 import { getDemand } from "../db/demands.js";
 import { getEffectiveMaxConcurrency, getProviderMeta } from "../db/providers.js";
@@ -41,6 +47,8 @@ import type { EventBus } from "../services/EventBus.js";
 import type { SidecarEventBridge } from "../services/SidecarEventBridge.js";
 import { SubagentTracker } from "./subagentTracker.js";
 import { InteractionTracker, resolveEffectiveWaitingState } from "./interactionTracker.js";
+import { ApprovalTracker } from "./approvalTracker.js";
+import { formatDelegatedPrompt } from "../services/officeGuide.js";
 import { applyToolFrame, extractTurnActivities } from "./chatActivity.js";
 import {
   extractTurnDetails,
@@ -51,8 +59,12 @@ import {
 } from "./turnOutcome.js";
 import {
   formatApprovalMessage,
+  formatApprovalReplyMessage,
   formatDependencyMessage,
+  formatDelegationMessage,
+  formatDelegationReplyMessage,
   formatQueueMessage,
+  type DelegationOutcome,
 } from "./waitingMessages.js";
 
 // Fila persistente do orquestrador:
@@ -73,9 +85,10 @@ const ACTIVE_GUARD_MS = 30_000; // espera o turno aparecer como running antes do
 
 type RunKind = "task" | "chat";
 
-// Resultado das rotas de resposta de interações (permissão/pergunta): ok ou
-// falha com status HTTP pronto para a rota repassar (404 posse/demanda morta,
-// 409 motor offline, recusa do motor mapeada por motorErrorStatus).
+// Resultado das rotas de resposta de interações (permissão/pergunta/aprovação
+// inline): ok ou falha com status HTTP pronto para a rota repassar (404
+// posse/demanda morta, 409 motor offline, recusa do motor mapeada por
+// motorErrorStatus).
 export type InteractionReplyResult = { ok: true } | { ok: false; status: number; error: string };
 
 type ActiveRun = {
@@ -86,6 +99,10 @@ type ActiveRun = {
   directory: string;
   taskId?: string;
   messageId?: string;
+  // Turno de chat disparado por mensagem delegada (tool `delegar`): ao
+  // terminar, finishChatRun devolve o desfecho ao agente de origem
+  // (deliverDelegationReply). Null em turnos manuais e de task.
+  originAgentId?: string | null;
   promptSentAt: number; // Date.now() antes do sendPrompt: base p/ mensagem "nova"
   aborted: boolean;
   // Mensagem-base do turno (exibida quando não há espera ativa): ao limpar
@@ -148,6 +165,10 @@ export class Scheduler {
   // regras puras em scheduler/interactionTracker.ts (o Scheduler só faz o
   // wiring de frames/rotas/espera).
   private readonly interactions = new InteractionTracker();
+  // Aprovações inline (tool `pedir_aprovacao` do servidor MCP office) por
+  // agente: tracker SEPARADO de propósito — sobrevivem ao fim do turno até a
+  // resposta humana (scheduler/approvalTracker.ts; volátil no restart).
+  private readonly approvals = new ApprovalTracker();
 
   private timer: ReturnType<typeof setInterval> | null = null;
   private ticking = false;
@@ -228,6 +249,7 @@ export class Scheduler {
         type: "chat.done",
         payload: { agentId: msg.agentId, ok: false, error: `agente '${msg.agentId}' não existe` },
       });
+      this.replyFailedDelegation(msg, `agente '${msg.agentId}' não existe`);
       return;
     }
     if (this.agentBusy.has(agent.id)) return; // turno em andamento: espera (prioridade sem atropelo)
@@ -236,6 +258,7 @@ export class Scheduler {
     if (gate) {
       setChatMessageStatus(msg.id, "failed");
       this.deps.bus.publish({ type: "chat.done", payload: { agentId: agent.id, ok: false, error: gate } });
+      this.replyFailedDelegation(msg, gate);
       return;
     }
 
@@ -250,7 +273,19 @@ export class Scheduler {
         type: "chat.done",
         payload: { agentId: agent.id, ok: false, error: String(error) },
       });
+      this.replyFailedDelegation(msg, String(error), directory);
     }
+  }
+
+  // Delegação que não chegou a virar turno (destino sumiu/desabilitado/falha
+  // na largada): o desfecho (erro) também volta ao agente de origem — a
+  // origem nunca fica sem retorno. No-op em mensagem manual (sem origem).
+  private replyFailedDelegation(msg: ChatMessage, error: string, directory?: string | null): void {
+    if (!msg.originAgentId) return;
+    this.deliverDelegationReply(msg.originAgentId, msg.agentId, directory ?? msg.directory, {
+      kind: "error",
+      error,
+    });
   }
 
   private async startChatRun(
@@ -323,6 +358,7 @@ export class Scheduler {
       sessionId,
       directory,
       messageId: msg.id,
+      originAgentId: msg.originAgentId ?? null,
       promptSentAt,
       aborted: false,
       baseMessage: "chat em andamento",
@@ -348,6 +384,9 @@ export class Scheduler {
     let ok = true;
     let error: string | null = null;
     let finalState: AgentState = "idle";
+    // Texto final do turno (só no ramo de sucesso): vira o desfecho da
+    // delegação devolvida ao agente de origem (deliverDelegationReply).
+    let resultText: string | null = null;
 
     try {
       const outcome = await this.awaitTurn(run);
@@ -376,6 +415,7 @@ export class Scheduler {
         error = outcome.error;
         finalState = "error";
       } else if (outcome.text && outcome.text.trim().length > 0) {
+        resultText = outcome.text;
         if (run.messageId) setChatMessageStatus(run.messageId, "answered");
         // Grava reasoning + tokens reais + atividades + tempos ANTES do
         // chat.done (publicado no finally): o recarregamento do histórico do
@@ -419,13 +459,55 @@ export class Scheduler {
       this.subagents.clear(run.sessionId);
       // Interações pendentes do agente (incl. sessões FILHAS) morrem com o
       // turno: limpa o tracker e emite interaction.*.resolved por item.
+      // APROVAÇÕES INLINE (approvalTracker) NÃO são limpas aqui: sobrevivem
+      // ao turno até a resposta humana (MCP office `pedir_aprovacao`).
       this.clearInteractions(run.agentId);
       // Só limpa o estado do agente se NENHUM turno novo começou para ele: o
       // abort libera o semáforo na hora e o próximo tick pode ter iniciado um
       // run novo (sem esta guarda, o estado "idle" sobrescreveria o "thinking").
       const stillRunning = [...this.runsByKey.values()].some((r) => r.agentId === agentId);
       if (!stillRunning) this.setAgentState(agentId, finalState, null, null);
+      // Delegação: este turno processou mensagem criada pela tool `delegar`
+      // (run.originAgentId) — devolve o desfecho ao agente de origem (nova
+      // mensagem user no chat dela + wake imediato, mesma mecânica do
+      // replyApproval). Falha/interrupção também voltam: a origem nunca fica
+      // esperando para sempre.
+      if (run.kind === "chat" && run.originAgentId) {
+        const delegationOutcome: DelegationOutcome = run.aborted
+          ? { kind: "interrupted" }
+          : !ok
+            ? { kind: "error", error: error ?? "falha desconhecida" }
+            : { kind: "done", text: resultText };
+        this.deliverDelegationReply(run.originAgentId, agentId, run.directory, delegationOutcome);
+      }
       this.deps.bus.publish({ type: "chat.done", payload: { agentId, ok, error } });
+    }
+  }
+
+  // Retorno de delegação: grava a mensagem de desfecho no chat do agente de
+  // ORIGEM e acorda a fila (novo turno na mesma sessão via activeSessionId —
+  // mesmo padrão do replyApproval). A mensagem de retorno NÃO leva
+  // origin_agent_id: um retorno nunca re-dispara outro retorno (proteção de
+  // loop). Erro dentro do próprio retorno é logado — nunca derruba o turno
+  // que está terminando.
+  private deliverDelegationReply(
+    originAgentId: string,
+    targetAgentId: string,
+    directory: string | null,
+    outcome: DelegationOutcome,
+  ): void {
+    const target = getAgentById(targetAgentId);
+    try {
+      createUserChatMessage(
+        originAgentId,
+        formatDelegationReplyMessage(target?.name ?? targetAgentId, outcome),
+        directory,
+      );
+      this.notify(); // wake imediato: a origem não espera o próximo tick
+    } catch (err) {
+      this.deps.logger.warn(
+        `retorno de delegação '${targetAgentId}' -> '${originAgentId}': ${String(err)}`,
+      );
     }
   }
 
@@ -569,6 +651,8 @@ export class Scheduler {
       this.subagents.clear(run.sessionId);
       // Interações pendentes do agente (incl. sessões FILHAS) morrem com o
       // turno: limpa o tracker e emite interaction.*.resolved por item.
+      // APROVAÇÕES INLINE (approvalTracker) NÃO são limpas aqui: sobrevivem
+      // ao turno até a resposta humana (MCP office `pedir_aprovacao`).
       this.clearInteractions(run.agentId);
       this.setAgentState(run.agentId, finalState, null, null);
     }
@@ -868,15 +952,16 @@ export class Scheduler {
   }
 
   // Recalcula a espera efetiva do run ATIVO a partir do estado vivo (tracker
-  // de interações + subagentes) — regra pura em interactionTracker.ts.
-  // baseState null: em turno ativo a espera só vem de interações/subagentes
-  // (o início do turno limpou fila/dependência/aprovação e o reconcile pula
-  // agentes ocupados). updateAgentStatus deduplica: espera inalterada não
-  // reemite agent.state.
+  // de interações + aprovações inline + subagentes) — regra pura em
+  // interactionTracker.ts. baseState null: em turno ativo a espera só vem de
+  // interações/aprovações/subagentes (o início do turno limpou
+  // fila/dependência/aprovação de gate e o reconcile pula agentes ocupados).
+  // updateAgentStatus deduplica: espera inalterada não reemite agent.state.
   private refreshActiveWaiting(run: ActiveRun): void {
     const effective = resolveEffectiveWaitingState({
       permissions: this.interactions.listPermissions(run.agentId),
       forms: this.interactions.listForms(run.agentId),
+      approvals: this.approvals.list(run.agentId),
       runningSubagentsCount: this.subagents.runningCount(run.sessionId),
       baseState: null,
     });
@@ -894,7 +979,9 @@ export class Scheduler {
 
   // Limpa TODAS as interações do agente (incl. itens de sessões FILHAS) e emite
   // interaction.*.resolved por item. Idempotente: tracker vazio -> nada a
-  // emitir. Chamado no fim de turno (finish*).
+  // emitir. Chamado no fim de turno (finish*). APROVAÇÕES INLINE
+  // (approvalTracker) NÃO são tocadas aqui: sobrevivem ao turno até a
+  // resposta humana.
   private clearInteractions(agentId: string): void {
     const { permissions, forms } = this.interactions.clearAgent(agentId);
     for (const request of permissions) {
@@ -936,9 +1023,11 @@ export class Scheduler {
   }
 
   // Causa de espera de um agente PARADO, em ordem de prioridade: aprovação
-  // (gate) > dependência (nenhuma task elegível: todas travadas em etapa
-  // upstream) > fila (há task elegível, mas o semáforo do provider está
-  // cheio). Agente sem nada na fila/gate -> null (ocioso não 'espera').
+  // (gate de task) > aprovação inline (MCP office, taskId null) > delegação
+  // pendente (tool `delegar`, mensagem ainda não processada pelo alvo) >
+  // dependência (nenhuma task elegível: todas travadas em etapa upstream) >
+  // fila (há task elegível, mas o semáforo do provider está cheio). Agente
+  // sem nada na fila/gate/aprovação/delegação -> null (ocioso não 'espera').
   private findWaitingCause(agent: AgentConfig): AgentWaitingState | null {
     for (const task of listWaitingApprovalTasks()) {
       if (task.agentId === agent.id) {
@@ -951,6 +1040,39 @@ export class Scheduler {
           message: formatApprovalMessage(),
         };
       }
+    }
+    // Aprovação inline pendente (tool `pedir_aprovacao` do MCP office): o
+    // agente pediu decisão humana e encerrou o turno — espera informativa até
+    // a resposta humana (taskId null: NÃO é gate de task; o banner de Aprovar/
+    // Rejeitar da task só sai com waitingTaskId). Decisão humana imediata
+    // vence dependência/fila.
+    const inlineApproval = this.approvals.list(agent.id)[0];
+    if (inlineApproval) {
+      return {
+        reason: "approval",
+        forAgentId: null,
+        taskId: null,
+        message: formatApprovalMessage(),
+      };
+    }
+    // Delegação pendente (tool `delegar`): a origem encerrou o turno
+    // esperando o alvo processar a mensagem. Derivada do SQLite a cada tick
+    // (mensagens user 'pending' com origin_agent_id) — sobrevive a restart,
+    // sem tracker em memória. Vence fila/dependência: colaboração ativa em
+    // andamento é o estado mais acionável para a UI.
+    const pending: PendingDelegation[] = listPendingDelegations().filter(
+      (d) => d.originAgentId === agent.id,
+    );
+    if (pending.length > 0) {
+      const targets = [...new Set(pending.map((d) => d.targetAgentId))];
+      const first = targets[0];
+      const target = first ? getAgentById(first) : undefined;
+      return {
+        reason: "delegation",
+        forAgentId: first ?? null,
+        taskId: null,
+        message: formatDelegationMessage(target?.name ?? null, targets.length),
+      };
     }
     const queued = listQueuedTasks().filter((t) => t.agentId === agent.id);
     if (queued.length === 0) return null;
@@ -1131,6 +1253,111 @@ export class Scheduler {
     return { ok: false, error: `task '${taskId}' não está em execução nem na fila (status: ${task.status})` };
   }
 
+  // ------------------------------------------------------ office (MCP) ----
+
+  // Delegação entre agentes (tool `delegar` do servidor MCP office): mensagem
+  // de chat normal do origem para o destino, com originAgentId (badge na UI) —
+  // o tick a pega como qualquer chat manual (prioridade de fila; os semáforos
+  // usuais decidem a vaga — delegar NÃO segura nem bloqueia nada). Caminho de
+  // volta: quando o turno do destino termina (ou falha), finishChatRun
+  // devolve o desfecho ao origem como nova mensagem no chat dele (mesma
+  // mecânica do replyApproval); enquanto a mensagem está 'pending', a origem
+  // mostra 'aguardando <destino> responder' (espera 'delegation', derivada do
+  // SQLite). Validação ANTES de persistir (mesma regra do POST
+  // /api/agents/:id/chat): destino inexistente/desabilitado/sem provider ->
+  // erro claro e NADA gravado. O conteúdo é embrulhado com o contexto de
+  // origem (formatDelegatedPrompt) para o destino saber quem delegou.
+  delegateMessage(input: {
+    originAgentId: string;
+    targetAgentId: string;
+    content: string;
+  }): { ok: boolean; messageId?: string | null; error?: string } {
+    const target = getAgentById(input.targetAgentId);
+    if (!target) return { ok: false, error: `agente '${input.targetAgentId}' não existe` };
+    const gate = checkAgentRunnable(target);
+    if (gate) return { ok: false, error: gate };
+    const origin = getAgentById(input.originAgentId);
+    const originName = origin?.name ?? input.originAgentId;
+    const message = createUserChatMessage(
+      input.targetAgentId,
+      formatDelegatedPrompt(originName, input.content),
+      null,
+      input.originAgentId,
+    );
+    this.notify(); // wake imediato: o destino não espera o próximo tick
+    return { ok: true, messageId: message.id };
+  }
+
+  // Aprovação inline (tool `pedir_aprovacao` do servidor MCP office): registra
+  // a aprovação no tracker (SOBREVIVE ao fim do turno — a suspensão de vaga é
+  // natural: o tool retorna na hora, o turno do agente termina e o semáforo é
+  // liberado pelo fluxo usual; NADA aqui bloqueia fila/provider), publica
+  // approval.requested e devolve o item para a tool responder na hora com o
+  // approvalId. sessionId/directory são informativos (run ativo no momento do
+  // pedido; null se não houvesse turno). A resposta humana chega por
+  // replyApproval (POST /api/agents/:id/approvals/:approvalId/reply).
+  requestApproval(input: {
+    agentId: string;
+    pergunta: string;
+    contexto: string | null;
+  }): ApprovalRequest {
+    const run = [...this.runsByKey.values()].find((r) => r.agentId === input.agentId);
+    const approval: ApprovalRequest = {
+      id: `appr_${randomUUID()}`,
+      agentId: input.agentId,
+      sessionId: run?.sessionId ?? null,
+      pergunta: input.pergunta,
+      contexto: input.contexto,
+      directory: run?.directory ?? null,
+      createdAt: new Date().toISOString(),
+    };
+    this.approvals.add(approval);
+    this.deps.bus.publish({
+      type: "approval.requested",
+      payload: { agentId: input.agentId, approval },
+    });
+    // Turno ativo no pedido: a espera 'approval' aparece já no agent.state
+    // (no-op sem run — o reconcile do tick cuida do agente parado).
+    this.refreshWaitingForAgent(input.agentId);
+    return approval;
+  }
+
+  // Resposta humana de aprovação inline (POST /api/agents/:id/approvals/
+  // :approvalId/reply): resolve no tracker, emite approval.resolved, grava a
+  // decisão como mensagem de chat (user) e enfileira novo turno — o tick
+  // reusa a sessão ativa do agente (startChatRun: activeSessionId), então a
+  // decisão chega no MESMO contexto em que o agente pediu. Sem chamada ao
+  // motor: posse 404 como nas interações; nunca 409/502 de motor. Remove do
+  // tracker ANTES de gravar (duas respostas concorrentes: a segunda cai em
+  // 404 — nunca dois turnos pela mesma decisão).
+  replyApproval(
+    agentId: string,
+    approvalId: string,
+    input: ApprovalReplyInput,
+  ): InteractionReplyResult {
+    const approval = this.approvals.find(approvalId);
+    if (!approval || approval.agentId !== agentId) {
+      return {
+        ok: false,
+        status: 404,
+        error: `aprovação '${approvalId}' não está pendente para '${agentId}'`,
+      };
+    }
+    this.approvals.remove(approvalId);
+    const feedback = input.feedback?.trim();
+    createUserChatMessage(
+      agentId,
+      formatApprovalReplyMessage(approval.pergunta, input.decisao, feedback || undefined),
+      approval.directory,
+    );
+    this.deps.bus.publish({
+      type: "approval.resolved",
+      payload: { agentId, approvalId, decisao: input.decisao },
+    });
+    this.notify(); // resolve ANTES de enfileirar: novo turno na mesma sessão
+    return { ok: true };
+  }
+
   // ------------------------------------------------------------- helpers --
 
   private blockTask(task: Task, message: string): void {
@@ -1283,27 +1510,33 @@ export class Scheduler {
   // ---------------------------------------------------------- interações ----
 
   // Interações pendentes de um agente (hidratação do GET /api/agents/:id/chat
-  // + base dos cards de interação da UI).
+  // + base dos cards de interação da UI). Aprovações inline (MCP office)
+  // junto: bucket do approvalTracker (sobrevivem ao turno).
   listPendingInteractions(agentId: string): {
     permissions: PermissionRequest[];
     forms: QuestionForm[];
+    approvals: ApprovalRequest[];
   } {
     return {
       permissions: this.interactions.listPermissions(agentId),
       forms: this.interactions.listForms(agentId),
+      approvals: this.approvals.list(agentId),
     };
   }
 
   // Interações pendentes de TODOS os agentes — formato do snapshot
-  // (GET /api/state / state.snapshot): pendingPermissions/pendingForms por
-  // agentId. Getter consumido por db/state.ts (buildStateSnapshot).
+  // (GET /api/state / state.snapshot): pendingPermissions/pendingForms/
+  // pendingApprovals por agentId. Getter consumido por db/state.ts
+  // (buildStateSnapshot).
   listAllPendingInteractions(): {
     pendingPermissions: Record<string, PermissionRequest[]>;
     pendingForms: Record<string, QuestionForm[]>;
+    pendingApprovals: Record<string, ApprovalRequest[]>;
   } {
     return {
       pendingPermissions: this.interactions.listAllPermissionsByAgent(),
       pendingForms: this.interactions.listAllFormsByAgent(),
+      pendingApprovals: this.approvals.listAllByAgent(),
     };
   }
 

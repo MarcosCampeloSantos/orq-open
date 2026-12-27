@@ -428,12 +428,12 @@ export function SettingsTab() {
         )}
       </section>
 
-      {/* ---------- Seção 3: fluxo de trabalho padrão ---------- */}
+      {/* ---------- Seção 3: guia de fluxo do Tech Lead ---------- */}
       <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-5">
-        <h2 className="text-sm font-semibold text-slate-200">Fluxo de trabalho padrão</h2>
+        <h2 className="text-sm font-semibold text-slate-200">Guia de fluxo do Tech Lead</h2>
         <p className="mt-2 text-xs leading-relaxed text-slate-500">
-          Como as demandas avançam: estágios em sequência e etapas do mesmo estágio em
-          paralelo. Gates de aprovação param o fluxo até a sua decisão.
+          Ordem que o Tech Lead segue ao delegar no chat. Arraste para reorganizar; etapas na
+          mesma coluna rodam em paralelo.
         </p>
         <div className="mt-4">
           <WorkflowEditor />

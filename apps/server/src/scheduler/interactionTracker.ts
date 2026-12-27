@@ -1,6 +1,7 @@
-import type { PermissionRequest, QuestionForm } from "@orq-open/shared";
+import type { ApprovalRequest, PermissionRequest, QuestionForm } from "@orq-open/shared";
 import type { AgentWaitingState } from "../services/agentWaiting.js";
 import {
+  formatApprovalMessage,
   formatPermissionMessage,
   formatQuestionMessage,
   formatSubagentMessage,
@@ -136,11 +137,16 @@ export type EffectiveWaitingInput = {
   // Itens pendentes do agente (permissões + perguntas, buckets do tracker).
   permissions: PermissionRequest[];
   forms: QuestionForm[];
+  // Aprovações inline pendentes (bucket do approvalTracker — MCP office
+  // `pedir_aprovacao`). OPCIONAL: chamadas antigas (sem o campo) mantêm o
+  // comportamento histórico; o scheduler passa o bucket do agente.
+  approvals?: ApprovalRequest[];
   // Filhas em execução da sessão do run ativo.
   runningSubagentsCount: number;
   // Estado-base SEM interações (espera derivada de fila/dependência/aprovação
-  // ou null). A função NÃO o altera: sem permissão/pergunta/subagente
-  // pendente, devolve { waiting: baseState } — é o último nível da prioridade.
+  // ou null). A função NÃO o altera: sem permissão/aprovação/pergunta/
+  // subagente pendente, devolve { waiting: baseState } — é o último nível da
+  // prioridade.
   baseState: AgentWaitingState | null;
 };
 
@@ -148,11 +154,12 @@ export type EffectiveWaiting = {
   waiting: AgentWaitingState | null;
 };
 
-// Prioridade FIXA: permissão > pergunta > subagente > estado base.
-// Determinística: só dos inputs (nada de "estado anterior" guardado) —
-// testável e idempotente. Mensagens 100% humanas (waitingMessages.ts).
+// Prioridade FIXA: permissão > aprovação inline > pergunta > subagente >
+// estado base. Determinística: só dos inputs (nada de "estado anterior"
+// guardado) — testável e idempotente. Mensagens 100% humanas
+// (waitingMessages.ts).
 export function resolveEffectiveWaitingState(input: EffectiveWaitingInput): EffectiveWaiting {
-  const { permissions, forms, runningSubagentsCount, baseState } = input;
+  const { permissions, forms, approvals, runningSubagentsCount, baseState } = input;
 
   // noUncheckedIndexedAccess: guard de verdade em vez de length > 0.
   const firstPermission = permissions[0];
@@ -163,6 +170,21 @@ export function resolveEffectiveWaitingState(input: EffectiveWaitingInput): Effe
         forAgentId: null,
         taskId: null,
         message: formatPermissionMessage(firstPermission.action, firstPermission.resources[0] ?? null),
+      },
+    };
+  }
+
+  // Aprovação inline (MCP office): o agente pediu decisão humana. taskId fica
+  // null (a resposta vem pela rota de aprovações, não pelo gate de task —
+  // este é o caso "sem task", distinto do approval de baseState).
+  const firstApproval = (approvals ?? [])[0];
+  if (firstApproval) {
+    return {
+      waiting: {
+        reason: "approval",
+        forAgentId: null,
+        taskId: null,
+        message: formatApprovalMessage(),
       },
     };
   }
