@@ -5,21 +5,28 @@
 #      4097 (side-car opencode serve);
 #    - processos com "orq-open" na linha de comando (pnpm/tsx/vite/node do repo).
 # 2) Derruba tudo (arvore completa, taskkill /T /F) e espera as portas liberarem.
-# 3) Sobe o dev:
+# 3) Sobe o app:
 #    - padrao: "pnpm dev" em primeiro plano (Ctrl+C encerra);
-#    - -Detach: em background; espera /api/health e a pagina do Vite e sai
-#      (logs em data\dev.log / data\dev.log.err).
+#    - -Prod: modo de producao ("pnpm start" = build + server servindo o web
+#      buildado; Web+API em http://127.0.0.1:3100, sem Vite);
+#    - -Detach: em background; espera /api/health (dev: + pagina do Vite) e
+#      sai (logs em data\dev.log|prod.log / .err).
+# Pre-checada: avisa se o motor (OpenCode) nao for encontrado (aponta para
+# setup-motor.ps1); nao bloqueia a subida.
 #
 # Uso:
 #   .\start.ps1           # derruba o que estiver rodando e sobe o dev no terminal
 #   .\start.ps1 -Detach   # idem, mas em background (aguarda health e sai)
+#   .\start.ps1 -Prod     # modo de producao (Web+API na 3100) no terminal
+#   .\start.ps1 -Prod -Detach   # producao em background
 #   .\start.ps1 -Stop     # apenas derruba (nao sobe nada)
 #
 # Obs.: a porta 4599 (mock LLM do smoke.ps1) NAO e tocada por este script.
 
 param(
   [switch]$Detach,
-  [switch]$Stop
+  [switch]$Stop,
+  [switch]$Prod
 )
 
 $ErrorActionPreference = "Stop"
@@ -129,27 +136,51 @@ if ($Stop) {
   exit 0
 }
 
+# ---- pre-checada do motor (nao bloqueia a subida) ----
+# Sem binario do OpenCode o app sobe, mas os agentes ficam offline.
+$motorOk = $false
+if (Test-Path (Join-Path $root "runtime\opencode.exe")) {
+  $motorOk = $true
+} elseif ($env:OPENCODE_BIN -and (Test-Path $env:OPENCODE_BIN)) {
+  $motorOk = $true
+} else {
+  foreach ($c in @("opencode.exe", "opencode.cmd", "opencode.bat", "opencode")) {
+    if (Get-Command $c -ErrorAction SilentlyContinue) { $motorOk = $true; break }
+  }
+}
+if (-not $motorOk) {
+  Write-Host "AVISO: motor (OpenCode) nao encontrado - rode .\setup-motor.ps1."
+  Write-Host "       O app sobe, mas os agentes ficarao offline ate la."
+}
+
 # ---- 3. subida ----
 Set-Location $root
 $pnpmCmd = "pnpm.cmd"
 if (-not (Get-Command $pnpmCmd -ErrorAction SilentlyContinue)) { $pnpmCmd = "pnpm" }
+$pnpmScript = "dev"
+if ($Prod) { $pnpmScript = "start" }   # pnpm start = build + server servindo o web
 
 if (-not $Detach) {
-  Write-Host "Subindo 'pnpm dev' (Ctrl+C para encerrar)..."
-  & $pnpmCmd dev
+  Write-Host "Subindo 'pnpm $pnpmScript' (Ctrl+C para encerrar)..."
+  & $pnpmCmd $pnpmScript
   exit $LASTEXITCODE
 }
 
 # --- modo Detach ---
 $dataDir = Join-Path $root "data"
 if (-not (Test-Path $dataDir)) { New-Item -ItemType Directory -Path $dataDir | Out-Null }
-$logOut = Join-Path $dataDir "dev.log"
-$logErr = Join-Path $dataDir "dev.log.err"
+if ($Prod) {
+  $logOut = Join-Path $dataDir "prod.log"
+  $logErr = Join-Path $dataDir "prod.log.err"
+} else {
+  $logOut = Join-Path $dataDir "dev.log"
+  $logErr = Join-Path $dataDir "dev.log.err"
+}
 foreach ($f in @($logOut, $logErr)) {
   if (Test-Path $f) { Remove-Item $f -Force }
 }
 
-$devProc = Start-Process -FilePath $pnpmCmd -ArgumentList "dev" -WorkingDirectory $root `
+$devProc = Start-Process -FilePath $pnpmCmd -ArgumentList $pnpmScript -WorkingDirectory $root `
   -PassThru -WindowStyle Hidden `
   -RedirectStandardOutput $logOut -RedirectStandardError $logErr
 
@@ -164,19 +195,32 @@ function Wait-Http([string]$url, [int]$timeoutSec, $proc) {
   return $false
 }
 
-Write-Host "Aguardando API em http://127.0.0.1:3100/api/health ..."
-$apiOk = Wait-Http "http://127.0.0.1:3100/api/health" 90 $devProc
-# Vite dev sobe em "localhost" que aqui resolve so' para ::1 (IPv6) ->
-# probe via 127.0.0.1 daria connection refused; usar hostname localhost.
-Write-Host "Aguardando Vite em http://localhost:5173 ..."
-$webOk = Wait-Http "http://localhost:5173/" 60 $devProc
+if ($Prod) {
+  # Producao: o proprio server serve o web buildado - Web+API na 3100.
+  # O timeout maior cobre o build inicial do "pnpm start".
+  Write-Host "Aguardando Web+API em http://127.0.0.1:3100/api/health ..."
+  $apiOk = Wait-Http "http://127.0.0.1:3100/api/health" 180 $devProc
+  $webOk = $true
+} else {
+  Write-Host "Aguardando API em http://127.0.0.1:3100/api/health ..."
+  $apiOk = Wait-Http "http://127.0.0.1:3100/api/health" 90 $devProc
+  # Vite dev sobe em "localhost" que aqui resolve so' para ::1 (IPv6) ->
+  # probe via 127.0.0.1 daria connection refused; usar hostname localhost.
+  Write-Host "Aguardando Vite em http://localhost:5173 ..."
+  $webOk = Wait-Http "http://localhost:5173/" 60 $devProc
+}
 
 if ($apiOk -and $webOk) {
   Write-Host ""
-  Write-Host "Dev no ar (background):"
-  Write-Host "  Web: http://localhost:5173"
-  Write-Host "  API: http://127.0.0.1:3100/api/health"
-  Write-Host "  Logs: data\dev.log / data\dev.log.err"
+  if ($Prod) {
+    Write-Host "Producao no ar (background):"
+    Write-Host "  Web+API: http://127.0.0.1:3100"
+  } else {
+    Write-Host "Dev no ar (background):"
+    Write-Host "  Web: http://localhost:5173"
+    Write-Host "  API: http://127.0.0.1:3100/api/health"
+  }
+  Write-Host ("  Logs: data\{0} / data\{1}" -f (Split-Path $logOut -Leaf), (Split-Path $logErr -Leaf))
   Write-Host "  Para derrubar/reiniciar: .\start.ps1"
   exit 0
 }
@@ -187,8 +231,8 @@ Stop-Tree $devProc.Id
 foreach ($port in $Ports) {
   foreach ($opid in (Get-PortOwners $port)) { Stop-Tree $opid }
 }
-Write-Host "--- data\dev.log (tail) ---"
+Write-Host ("--- data\{0} (tail) ---" -f (Split-Path $logOut -Leaf))
 if (Test-Path $logOut) { Get-Content $logOut -Tail 20 }
-Write-Host "--- data\dev.log.err (tail) ---"
+Write-Host ("--- data\{0} (tail) ---" -f (Split-Path $logErr -Leaf))
 if (Test-Path $logErr) { Get-Content $logErr -Tail 20 }
 exit 1

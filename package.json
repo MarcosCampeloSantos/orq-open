@@ -9,6 +9,7 @@
   },
   "scripts": {
     "dev": "pnpm --filter @orq-open/shared run build && pnpm -r --parallel run dev",
+    "start": "pnpm build && pnpm --filter @orq-open/server run start",
     "build": "pnpm --filter @orq-open/shared run build && pnpm --filter @orq-open/server run build && pnpm --filter @orq-open/web run build",
     "typecheck": "pnpm --filter @orq-open/shared run build && pnpm -r run typecheck",
     "clean": "pnpm -r --if-present run clean"

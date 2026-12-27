@@ -14,7 +14,7 @@ import { registerSidecarRoutes } from "./api/sidecar.js";
 import { registerStateRoutes } from "./api/state.js";
 import { registerTaskRoutes } from "./api/tasks.js";
 import { registerWorkflowRoutes } from "./api/workflows.js";
-import { dbPath } from "./db/index.js";
+import { dbPath, projectRoot } from "./db/index.js";
 import { runMigrations } from "./db/migrations.js";
 import { seed } from "./db/seed.js";
 import { Orchestrator } from "./orchestrator/Orchestrator.js";
@@ -23,9 +23,13 @@ import { SidecarManager } from "./sidecar/SidecarManager.js";
 import { EventBus } from "./services/EventBus.js";
 import { initModelCatalog } from "./services/modelCatalog.js";
 import { SidecarEventBridge } from "./services/SidecarEventBridge.js";
+import { registerWebStatic, webDistDir } from "./webStatic.js";
 
 const HOST = "127.0.0.1";
-const PORT = 3100;
+// Porta da API: padrão 3100; PORT permite trocar (ex.: rodar uma segunda
+// instância ao lado do dev). O motor tem o próprio override (ORQ_SIDECAR_PORT).
+const envPort = Number(process.env.PORT);
+const PORT = Number.isInteger(envPort) && envPort > 0 && envPort < 65536 ? envPort : 3100;
 
 // CORS liberado apenas para o dev server local do web (Vite).
 const DEV_SERVER_ORIGINS = ["http://localhost:5173", "http://127.0.0.1:5173"];
@@ -110,6 +114,16 @@ registerTaskRoutes(server, orchestrator);
 registerWorkflowRoutes(server);
 
 server.get("/api/health", async () => ({ ok: true, name: APP_NAME }));
+
+// Modo produção: o server rodando de dist/ (node apps/server/dist/index.js,
+// via "pnpm start") serve o web buildado (apps/web/dist) na mesma porta —
+// Web+API em http://127.0.0.1:3100, mesma origem, sem CORS. O gate pelo
+// argv[1] evita que o dev (tsx watch, rodando de src/) sirva um build
+// defasado na porta da API — lá a UI é o Vite em 5173.
+const runningFromDist = (process.argv[1] ?? "").replaceAll("\\", "/").includes("/dist/");
+if (runningFromDist && registerWebStatic(server, webDistDir(projectRoot))) {
+  server.log.info("web buildado será servido em / (modo produção)");
+}
 
 // Hook de encerramento registrado ANTES do listen: Fastify 5 recusa addHook
 // depois de iniciado (FST_ERR_INSTANCE_ALREADY_LISTENING) e o processo morre.
