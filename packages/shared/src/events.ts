@@ -5,7 +5,11 @@ import {
   chatActivitySchema,
   waitingReasonSchema,
 } from "./agents.js";
-import { permissionRequestSchema, questionFormSchema } from "./interactions.js";
+import {
+  approvalRequestSchema,
+  permissionRequestSchema,
+  questionFormSchema,
+} from "./interactions.js";
 import { providerPublicSchema } from "./providers.js";
 import { appSettingsSchema } from "./settings.js";
 import { demandSchema, taskSchema, taskStatusSchema, workflowSchema } from "./workflow.js";
@@ -21,12 +25,15 @@ export const appStateSnapshotSchema = z.object({
   tasks: z.array(taskSchema),
   // Configurações do app (cofre Obsidian + regras gerais) — checagem passiva.
   settings: appSettingsSchema,
-  // Interações ao vivo (memória do scheduler — interactionTracker.ts):
-  // permissões e perguntas pendentes POR agentId. Não persistidas: após
-  // restart são re-derivadas dos frames SSE + GET /api/permission/request e
-  // /api/form (hidratação real via GET /api/state + state.snapshot).
+  // Interações ao vivo (memória do scheduler — interactionTracker.ts +
+  // approvalTracker.ts): permissões, perguntas e aprovações inline pendentes
+  // POR agentId. Não persistidas: permissões/perguntas são re-derivadas após
+  // restart dos frames SSE + GET /api/permission/request e /api/form
+  // (hidratação real via GET /api/state + state.snapshot); aprovações inline
+  // são voláteis (somem no restart — o agente re-pede se ainda precisar).
   pendingPermissions: z.record(z.string(), z.array(permissionRequestSchema)),
   pendingForms: z.record(z.string(), z.array(questionFormSchema)),
+  pendingApprovals: z.record(z.string(), z.array(approvalRequestSchema)),
 });
 export type AppStateSnapshot = z.infer<typeof appStateSnapshotSchema>;
 
@@ -118,6 +125,26 @@ export const sseEventSchema = z.discriminatedUnion("type", [
     payload: z.object({
       agentId: z.string(),
       formId: z.string(),
+    }),
+  }),
+  // Aprovações inline (servidor MCP office — tool `pedir_aprovacao`): o agente
+  // pediu aprovação humana e encerrou o turno (a vaga fica livre); a resposta
+  // (POST /api/agents/:id/approvals/:approvalId/reply) resolve + grava a
+  // decisão como mensagem + enfileira novo turno. Não persistidos (estado
+  // volátil do approvalTracker — sobrevive ao fim do turno, não ao restart).
+  z.object({
+    type: z.literal("approval.requested"),
+    payload: z.object({
+      agentId: z.string(),
+      approval: approvalRequestSchema,
+    }),
+  }),
+  z.object({
+    type: z.literal("approval.resolved"),
+    payload: z.object({
+      agentId: z.string(),
+      approvalId: z.string(),
+      decisao: z.enum(["aprovada", "rejeitada"]),
     }),
   }),
   z.object({

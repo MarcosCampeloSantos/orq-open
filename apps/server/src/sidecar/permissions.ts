@@ -71,3 +71,30 @@ export function applyProtectedDataPermissions(
   if (kept.length === 0) delete doc.permissions;
   else doc.permissions = kept;
 }
+
+// Regra de permissão das tools do servidor MCP office (Bloco 1): a permissão
+// de cada tool MCP chega como action "office_<tool>" com resources ["*"]
+// (evidência no binário v2.6.7) — o glob "office_*" pré-aprova todas (a
+// última regra que casa vence). Fonte única da regra: se a validação ao vivo
+// mostrar que o matcher não casa glob em action, trocar APENAS aqui (ex.:
+// uma regra explícita por tool).
+export function buildOfficeToolPermissions(): PermissionRule[] {
+  return [{ action: "office_*", resource: "*", effect: "allow" }];
+}
+
+// Read-modify-write das regras office_* na chave "permissions": remove só as
+// regras da família office_ (prefixo do action — nenhum outro conjunto usa)
+// e reinsere o conjunto gerado no FIM. Idempotente (roda a cada start).
+export function applyOfficeToolPermissions(
+  doc: Record<string, unknown>,
+  rules: PermissionRule[] = buildOfficeToolPermissions(),
+): void {
+  const existing: unknown[] = Array.isArray(doc.permissions) ? doc.permissions : [];
+  const kept = existing.filter((rule) => {
+    if (typeof rule !== "object" || rule === null) return true;
+    const action = (rule as Record<string, unknown>).action;
+    return typeof action !== "string" || !action.startsWith("office_");
+  });
+  kept.push(...rules);
+  doc.permissions = kept;
+}

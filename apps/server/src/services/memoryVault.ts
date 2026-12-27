@@ -350,15 +350,20 @@ export function ensureVaultStructure(vaultPath: string): EnsureVaultResult {
 //
 // runtimeGuardrails (3º parâmetro, opcional, default ""): seção de guardrails
 // automáticos da instância em execução (portas/dataDir derivados em runtime —
-// sidecar/runtimeGuardrails.ts). Anexada DEPOIS das regras gerais; sem ela a
-// composição é idêntica à de 2 parâmetros (retrocompatibilidade testada).
+// sidecar/runtimeGuardrails.ts). teamGuide (4º parâmetro, opcional, default
+// ""): guia de fluxo da equipe (services/officeGuide.ts — já traz o próprio
+// cabeçalho "## Guia de fluxo da equipe"). Ordem fixa: prompt -> regras ->
+// guia -> guardrails; sem os opcionais a composição é idêntica à de 2
+// parâmetros (retrocompatibilidade testada).
 export function composeAgentSystemPrompt(
   agentSystemPrompt: string,
   globalRules: string,
   runtimeGuardrails = "",
+  teamGuide = "",
 ): string {
   const rules = globalRules.trim();
   const guardrails = runtimeGuardrails.trim();
+  const guide = teamGuide.trim();
   let composed = agentSystemPrompt;
   if (rules !== "") {
     composed =
@@ -368,6 +373,7 @@ export function composeAgentSystemPrompt(
       `as travas estruturais do agente (restrições de leitura, gates de aprovação e ` +
       `regras de memória do projeto).`;
   }
+  if (guide !== "") composed = `${composed}\n\n${guide}`;
   if (guardrails !== "") composed = `${composed}\n\n${guardrails}`;
   return composed;
 }

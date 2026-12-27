@@ -111,14 +111,16 @@ export const chatMessageSchema = z.object({
   activities: z.array(chatActivitySchema).optional(),
   durationMs: z.number().nullable().optional(),
   queueWaitMs: z.number().nullable().optional(),
-  // Origem (Fase 2, opcionais): presentes quando a mensagem nasceu no contexto
-  // de uma tarefa/demanda (etapa/handoff) — a UI exibe badge discreto só quando
-  // existem; chat direto não traz (fica limpo). Contrato retrocompatível, sem
-  // migration: o banco não grava origem e turnos de tarefa não passam por
-  // chat_messages — campos ficam disponíveis para emissores futuros.
+  // Origem: originAgentId (migration v9 — coluna chat_messages.origin_agent_id)
+  // vem quando a mensagem nasceu de uma delegação de outro agente (servidor
+  // MCP office, tool `delegar`) — a UI exibe badge discreto só quando existir;
+  // chat humano direto não traz (fica limpo). taskId/demandId/stepKey (Fase 2,
+  // opcionais) seguem disponíveis para emissores futuros: turnos de tarefa não
+  // passam por chat_messages e o banco não grava esses três.
   taskId: z.string().optional(),
   demandId: z.string().optional(),
   stepKey: z.string().optional(),
+  originAgentId: z.string().optional(),
 });
 export type ChatMessage = z.infer<typeof chatMessageSchema>;
 

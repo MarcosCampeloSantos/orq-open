@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   formatApprovalMessage,
+  formatApprovalReplyMessage,
   formatDependencyMessage,
   formatPermissionMessage,
   formatQuestionMessage,
@@ -47,4 +48,26 @@ test("permissão: action + primeiro recurso (ou text simples)", () => {
 test("pergunta: título opcional", () => {
   assert.equal(formatQuestionMessage("Qual ambiente?"), "aguardando sua resposta — Qual ambiente?");
   assert.equal(formatQuestionMessage(null), "aguardando sua resposta");
+});
+
+test("resposta de aprovação inline: decisão + feedback opcional + truncamento", () => {
+  assert.equal(
+    formatApprovalReplyMessage("Pode publicar?", "aprovada"),
+    'resposta à sua aprovação ("Pode publicar?"): aprovada',
+  );
+  assert.equal(
+    formatApprovalReplyMessage("Pode publicar?", "rejeitada", "  ajuste o escopo  "),
+    'resposta à sua aprovação ("Pode publicar?"): rejeitada — feedback: ajuste o escopo',
+  );
+  // Feedback só espaços: ignorado.
+  assert.equal(
+    formatApprovalReplyMessage("P?", "aprovada", "   "),
+    'resposta à sua aprovação ("P?"): aprovada',
+  );
+  // Truncamento em 200 chars (… no fim).
+  const msg = formatApprovalReplyMessage("x".repeat(250), "aprovada");
+  assert.ok(msg.includes(`"${"x".repeat(200)}…"`));
+  // Exatamente 200: sem truncamento.
+  const exata = "y".repeat(200);
+  assert.ok(formatApprovalReplyMessage(exata, "aprovada").includes(`"${exata}"`));
 });

@@ -95,6 +95,9 @@ export type ChatMessageRow = {
   activities_json: string | null;
   duration_ms: number | null;
   queue_wait_ms: number | null;
+  // v9: agente que delegou a mensagem (tool `delegar` do MCP office); NULL em
+  // mensagens humanas diretas/de sistema.
+  origin_agent_id: string | null;
 };
 
 // v7: activities_json é JSON array de ChatActivityItem (já truncado + redigido
@@ -213,5 +216,8 @@ export function toChatMessage(row: ChatMessageRow): ChatMessage {
     activities: parseActivities(row.activities_json),
     durationMs: row.duration_ms ?? null,
     queueWaitMs: row.queue_wait_ms ?? null,
+    // v9: ausência -> undefined (campo opcional no contrato; o JSON da API
+    // omite a chave — a UI só exibe badge quando presente).
+    originAgentId: row.origin_agent_id ?? undefined,
   };
 }

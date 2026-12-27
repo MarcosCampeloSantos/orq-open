@@ -4,7 +4,13 @@ import type { ProviderModel } from "@orq-open/shared";
 import { listAgents } from "../db/agents.js";
 import { getGlobalAgentRules } from "../db/settings.js";
 import { composeAgentSystemPrompt } from "../services/memoryVault.js";
-import { applyDirectoryPermissions, applyProtectedDataPermissions } from "./permissions.js";
+import { buildOfficeGuide } from "../services/officeGuide.js";
+import {
+  applyDirectoryPermissions,
+  applyOfficeToolPermissions,
+  applyProtectedDataPermissions,
+} from "./permissions.js";
+import { applyOfficeMcpConfig } from "./officeMcpConfig.js";
 import {
   buildProtectedDataPermissions,
   buildRuntimeGuardrails,
@@ -109,7 +115,9 @@ export function ensureIsolatedConfig(homeDir: string): { created: boolean; path:
 // Regras gerais do operador (app_settings.global_agent_rules) são compostas
 // AQUI no system de cada agente — valem em todos os turnos (chat manual e
 // demandas), com hot-reload pelo motor (~1,5s). O systemPrompt no SQLite NÃO
-// é alterado e o texto NÃO é duplicado em buildTaskPrompt.
+// é alterado e o texto NÃO é duplicado em buildTaskPrompt. O guia de fluxo da
+// equipe (services/officeGuide.ts — ferramentas office de delegação/
+// aprovação) segue a mesma regra: composto aqui, para TODOS os agentes.
 //
 // runtimeContext (opcional): guardrails automáticos da instância em execução
 // (portas/dataDir derivados em runtime — runtimeGuardrails.ts). As portas dos
@@ -131,6 +139,7 @@ export function syncAgentsSection(
           ...runtimeContext,
           localProviderPorts: extractLocalProviderPorts(doc),
         });
+  const guide = buildOfficeGuide();
   const agents: Record<string, EncodedAgent> = {};
   // Todos os agentes do SQLite (inclusive desabilitados: o gate de execução é
   // do scheduler; a config só define comportamento quando o agente é usado).
@@ -138,7 +147,7 @@ export function syncAgentsSection(
     agents[agent.id] = {
       description: agent.roleTitle || agent.name,
       mode: "primary",
-      system: composeAgentSystemPrompt(agent.systemPrompt, globalRules, guardrails),
+      system: composeAgentSystemPrompt(agent.systemPrompt, globalRules, guardrails, guide),
     };
   }
   doc.agents = agents;
@@ -177,6 +186,33 @@ export function syncProtectedDataPermissions(homeDir: string, dataDir: string): 
   const doc = readIsolatedConfig(homeDir);
   if (doc === null) return false;
   applyProtectedDataPermissions(doc, buildProtectedDataPermissions(dataDir));
+  writeIsolatedConfig(homeDir, doc);
+  return true;
+}
+
+// Sincroniza a seção "mcp" da config isolada (Bloco 1): servidor REMOTO
+// `office` apontando para /mcp/office do app — o token Bearer é o efêmero de
+// officeMcp.getOfficeMcpToken() (memória do processo; NUNCA persistido em
+// SQLite/log — aqui ele vive só no header da config isolada, que já é
+// privada de data/opencode-home). `protocol` omitido (default "auto");
+// idempotente (applyOfficeMcpConfig substitui só a entrada "office").
+export function syncOfficeMcpConfig(homeDir: string, url: string, token: string): boolean {
+  const doc = readIsolatedConfig(homeDir);
+  if (doc === null) return false;
+  applyOfficeMcpConfig(doc, url, token);
+  writeIsolatedConfig(homeDir, doc);
+  return true;
+}
+
+// Sincroniza a permissão das tools office_* (Bloco 1): pré-aprova as tools do
+// servidor MCP office (action "office_<tool>" com resource "*") para cada
+// chamada não exigir aprovação em runtime (a UI de permissão de tool é
+// Bloco 2). Idempotente: applyOfficeToolPermissions remove só a família
+// office_ e reinsere no fim (a última regra que casa vence).
+export function syncOfficeToolPermissions(homeDir: string): boolean {
+  const doc = readIsolatedConfig(homeDir);
+  if (doc === null) return false;
+  applyOfficeToolPermissions(doc);
   writeIsolatedConfig(homeDir, doc);
   return true;
 }

@@ -8,8 +8,9 @@ import { z } from "zod";
 // - Perguntas (formulários): SSE form.created/form.replied/form.cancelled +
 //   rotas /api/form e POST /api/session/{sessionID}/form/{formID}/reply.
 // Estado vivo do scheduler (memória — sem coluna SQLite): o snapshot expõe
-// pendingPermissions/pendingForms por agentId; após restart é re-derivado
-// dos frames + GETs de listagem.
+// pendingPermissions/pendingForms/pendingApprovals por agentId; permissões e
+// perguntas são re-derivadas após restart dos frames + GETs de listagem
+// (aprovações inline — seção abaixo — são voláteis: somem no restart).
 
 // ---------------------------------------------------------------- permisões
 
@@ -166,3 +167,35 @@ export const formReplyInputSchema = z.object({
   ),
 });
 export type FormReplyInput = z.infer<typeof formReplyInputSchema>;
+
+// ------------------------------------------------------- aprovações inline
+
+// Aprovação inline pedida por UM agente ao humano via servidor MCP office
+// (tool `pedir_aprovacao`) — diferente das permissões do motor (que bloqueiam
+// o turno): o agente pede, ENCERRA o turno (a vaga do provider fica livre) e
+// a aprovação sobrevive até a resposta humana
+// (POST /api/agents/:id/approvals/:approvalId/reply) — que resolve a
+// aprovação, grava a decisão como mensagem de chat e enfileira novo turno na
+// MESMA sessão do agente (activeSessionId). agentId = agente que pediu
+// (parâmetro `origem` da tool, validado contra o SQLite). sessionId/
+// directory são informativos (run ativo no momento do pedido — null se não
+// houvesse turno). Volátil: o tracker vive em memória (approvalTracker.ts).
+export const approvalRequestSchema = z.object({
+  id: z.string(),
+  agentId: z.string(),
+  sessionId: z.string().nullable(),
+  pergunta: z.string(),
+  contexto: z.string().nullable(),
+  directory: z.string().nullable(),
+  createdAt: z.string(),
+});
+export type ApprovalRequest = z.infer<typeof approvalRequestSchema>;
+
+// Resposta humana (POST /api/agents/:id/approvals/:approvalId/reply): decisão
+// + feedback opcional (vira contexto do novo turno do agente, que só acorda
+// DEPOIS de a decisão estar gravada).
+export const approvalReplyInputSchema = z.object({
+  decisao: z.enum(["aprovada", "rejeitada"]),
+  feedback: z.string().optional(),
+});
+export type ApprovalReplyInput = z.infer<typeof approvalReplyInputSchema>;

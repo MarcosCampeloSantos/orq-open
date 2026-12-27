@@ -41,3 +41,18 @@ export function formatPermissionMessage(action: string, resource: string | null)
 export function formatQuestionMessage(title: string | null): string {
   return title ? `aguardando sua resposta — ${title}` : "aguardando sua resposta";
 }
+
+// Resposta humana de aprovação inline (approval.resolved — tool
+// `pedir_aprovacao` do MCP office): mensagem que acorda o agente que pediu.
+// Pergunta truncada (texto livre do agente pode ser longo) + decisão +
+// feedback opcional (vira contexto do novo turno).
+export function formatApprovalReplyMessage(
+  pergunta: string,
+  decisao: "aprovada" | "rejeitada",
+  feedback?: string,
+): string {
+  const quoted = pergunta.length > 200 ? `${pergunta.slice(0, 200)}…` : pergunta;
+  const base = `resposta à sua aprovação ("${quoted}"): ${decisao}`;
+  const extra = feedback?.trim();
+  return extra ? `${base} — feedback: ${extra}` : base;
+}

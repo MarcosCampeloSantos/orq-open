@@ -144,6 +144,14 @@ function upV8(): void {
   `);
 }
 
+// v9: origem da delegação no chat (Bloco 1 — servidor MCP office):
+// chat_messages.origin_agent_id registra QUAL agente delegou a mensagem
+// (tool `delegar`); mensagens humanas diretas e de sistema ficam NULL.
+// Idempotente: ADD COLUMN só quando a coluna não existe (PRAGMA table_info).
+function upV9(): void {
+  addColumn("chat_messages", "origin_agent_id", "TEXT");
+}
+
 const migrations: Migration[] = [
   {
     version: 1,
@@ -255,6 +263,11 @@ const migrations: Migration[] = [
     version: 8,
     name: "app_settings_v8",
     up: upV8,
+  },
+  {
+    version: 9,
+    name: "chat_origin_agent_v9",
+    up: upV9,
   },
 ];
 

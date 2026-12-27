@@ -24,6 +24,12 @@ export class EventBus {
     "interaction.permission.resolved",
     "interaction.form.created",
     "interaction.form.resolved",
+    // Aprovações inline (MCP office `pedir_aprovacao`): estado volátil do
+    // approvalTracker (sobrevive ao turno, some no restart) — snapshot +
+    // fan-out bastam; gravar cada pedido/resposta inflaria a auditoria sem
+    // valor (a decisão em si vira mensagem de chat persistida no reply).
+    "approval.requested",
+    "approval.resolved",
   ]);
 
   publish(event: SseEvent): void {
