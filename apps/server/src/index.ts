@@ -1,6 +1,7 @@
 import cors from "@fastify/cors";
 import Fastify from "fastify";
 import { APP_NAME } from "@orq-open/shared";
+import { registerAccountRoutes } from "./api/accounts.js";
 import { registerAgentRoutes } from "./api/agents.js";
 import { registerChatRoutes } from "./api/chat.js";
 import { registerDemandRoutes } from "./api/demands.js";
@@ -96,6 +97,7 @@ const orchestrator = new Orchestrator({
 
 registerStateRoutes(server, sidecar, scheduler);
 registerSettingsRoutes(server, sidecar);
+registerAccountRoutes(server, sidecar, scheduler);
 registerAgentRoutes(server, sidecar);
 registerModelRoutes(server);
 registerProviderRoutes(server);

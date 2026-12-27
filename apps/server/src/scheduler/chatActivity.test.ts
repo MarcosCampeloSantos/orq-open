@@ -89,6 +89,26 @@ test("redactSecrets cobre as formas conhecidas de credencial", () => {
   );
 });
 
+test("redactSecrets cobre tokens do GitHub por prefixo (contas conectadas)", () => {
+  // Prefixos reais do GitHub; o padrão exige ≥8 chars após o prefixo.
+  // Sem "token="/"api_key=" por perto — só o prefixo pega.
+  assert.equal(
+    redactSecrets("token ghp_1234567890abcdef aqui"),
+    "token ghp_[redigido] aqui",
+  );
+  assert.equal(redactSecrets("gho_1234567890abcdef"), "gho_[redigido]");
+  assert.equal(
+    redactSecrets("ghu_1234567890abcdef e ghs_1234567890abcdef"),
+    "ghu_[redigido] e ghs_[redigido]",
+  );
+  assert.equal(redactSecrets("ghr_1234567890abcdef"), "ghr_[redigido]");
+  assert.equal(
+    redactSecrets("github_pat_11ABCDEF0123456789_xyz"),
+    "github_pat_[redigido]",
+  );
+  assert.equal(redactSecrets("ghp_123"), "ghp_123"); // curto: não é token
+});
+
 test("redactSecrets é case-insensitive e não pega texto comum", () => {
   assert.equal(redactSecrets("Password=Secreto123"), "password=[redigido]");
   assert.equal(redactSecrets("tokens: 128 in · 340 out"), "tokens: 128 in · 340 out");

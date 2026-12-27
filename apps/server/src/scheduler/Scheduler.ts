@@ -155,6 +155,13 @@ export class Scheduler {
 
   constructor(private readonly deps: SchedulerDeps) {}
 
+  // Há turno(s) ativo(s) (chat/task)? Mudanças de conexão (PAT/OAuth/
+  // desconectar) reiniciam o motor — as rotas de contas conectadas usam
+  // este guard (409) antes de qualquer mutação.
+  hasActiveRuns(): boolean {
+    return this.runsBySession.size > 0;
+  }
+
   // Recuperação pós-crash: tasks 'running' voltam para 'queued'; chats
   // 'pending' já são varridos pelo primeiro tick.
   start(pollMs: number = TICK_INTERVAL_MS): void {

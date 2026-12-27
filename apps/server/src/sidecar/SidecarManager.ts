@@ -5,6 +5,7 @@ import { randomBytes } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { OpencodeAdapter } from "../opencode/OpencodeAdapter.js";
 import { getMemoryVaultPath } from "../db/settings.js";
+import { GITHUB_SECRET_NAME, readSecret } from "../services/secretStore.js";
 import { ensureIsolatedConfig, syncAgentsSection, syncVaultPermission } from "./configGenerator.js";
 
 export type BinarySource = "portable" | "env" | "path";
@@ -133,6 +134,9 @@ export class SidecarManager {
   private ensureDirs(): void {
     for (const dir of [
       join(this.homeDir, "config"),
+      // GH_CONFIG_DIR do motor (contas conectadas): gh/git internos do
+      // side-car nunca leem nem escrevem no config do usuário real.
+      join(this.homeDir, "config", "gh"),
       join(this.homeDir, "data"),
       join(this.homeDir, "cache"),
       join(this.homeDir, "state"),
@@ -199,7 +203,27 @@ export class SidecarManager {
         // Desliga a integração Claude Code (evita ler ~\.claude\CLAUDE.md).
         OPENCODE_DISABLE_CLAUDE_CODE: "1",
         OPENCODE_SERVER_PASSWORD: password,
+        // Contas conectadas (GitHub): gh/git DENTRO do motor usam config
+        // isolado e nunca prompt/interação externa (helper de credencial e
+        // .gitconfig ficam em data/opencode-home — ver services/githubAuth).
+        GH_CONFIG_DIR: join(this.homeDir, "config", "gh"),
+        GH_PROMPT_DISABLED: "1",
+        GIT_TERMINAL_PROMPT: "0",
+        GCM_INTERACTIVE: "never",
       };
+
+      // Token do GitHub (contas conectadas): leitura DINÂMICA do cofre DPAPI
+      // a cada start/restart; injetado só no env DESTE processo (nunca em
+      // log/config/SQLite). Sem token salvo, as variáveis são removidas do
+      // env — o motor nunca herda GH_TOKEN/GITHUB_TOKEN do processo servidor.
+      const githubToken = await readSecret(this.homeDir, GITHUB_SECRET_NAME);
+      if (githubToken !== null && githubToken !== "") {
+        env.GH_TOKEN = githubToken;
+        env.GITHUB_TOKEN = githubToken;
+      } else {
+        delete env.GH_TOKEN;
+        delete env.GITHUB_TOKEN;
+      }
 
       let spawnFailed = false;
       const child = spawn(binary.path, ["serve", "--hostname", this.host, "--port", String(this.port)], {

@@ -31,6 +31,13 @@ const SECRET_PATTERNS: [RegExp, string][] = [
   [/password\s*[=:]\s*\S+/gi, "password=[redigido]"],
   [/\bsk-[A-Za-z0-9\-_]{8,}/g, "sk-[redigido]"],
   [/\bAIza[A-Za-z0-9\-_]{10,}/g, "AIza[redigido]"],
+  // Tokens do GitHub (contas conectadas): ghp_/gho_/ghu_/ghs_/ghr_/github_pat_.
+  [/\bghp_[A-Za-z0-9\-_]{8,}/g, "ghp_[redigido]"],
+  [/\bgho_[A-Za-z0-9\-_]{8,}/g, "gho_[redigido]"],
+  [/\bghu_[A-Za-z0-9\-_]{8,}/g, "ghu_[redigido]"],
+  [/\bghs_[A-Za-z0-9\-_]{8,}/g, "ghs_[redigido]"],
+  [/\bghr_[A-Za-z0-9\-_]{8,}/g, "ghr_[redigido]"],
+  [/\bgithub_pat_[A-Za-z0-9\-_]{8,}/g, "github_pat_[redigido]"],
 ];
 
 export function redactSecrets(text: string): string {
