@@ -20,8 +20,9 @@ import { ConnectedAccountsSection } from "./ConnectedAccountsSection";
 //    hot-reload da config isolada; não sobrescreve travas estruturais.
 // 3. Fluxo de trabalho padrão — editor visual versionado (WorkflowEditor):
 //    estágios/etapas com drag & drop, gates de aprovação e novo nome.
-// 4. Contas conectadas — conexões externas isoladas (GitHub: navegador ou
-//    token); componente extraído para manter esta aba enxuta.
+// 4. Contas conectadas — conexões externas isoladas (GitHub: tile compacto
+//    que abre as opções/detalhes em modal); componente extraído para manter
+//    esta aba enxuta.
 
 type SettingsResponse = { settings: AppSettings; inspect: VaultInspection | null };
 
