@@ -80,6 +80,18 @@ import {
 
 const TICK_INTERVAL_MS = 500;
 const WAIT_TIMEOUT_MS = 15 * 60_000; // turno de task: timeout generoso
+// Espera do turno em polls curtos de /api/session/active: um /wait único
+// bloqueando acima de ~5 min morre no headersTimeout padrão do undici (~300s)
+// -> "TypeError: fetch failed" genérico (o AbortSignal de WAIT_TIMEOUT_MS nem
+// chega a disparar). Poll curto mantém cada request bem abaixo do limite;
+// sessão inativa = turno terminou (o desfecho é lido das mensagens abaixo).
+const WAIT_POLL_MS = 1_000;
+// Erro de conexão durante o turno (motor caindo/reiniciando): janela curta de
+// novas tentativas; health() no fim distingue "motor fora do ar" de "falha de
+// comunicação" na mensagem final.
+const WAIT_CONN_RETRIES = 4;
+const WAIT_CONN_RETRY_MS = 2_000;
+const WAIT_CONN_GRACE_MS = 20_000;
 const ACTIVE_POLL_MS = 150;
 const ACTIVE_GUARD_MS = 30_000; // espera o turno aparecer como running antes do /wait
 
@@ -661,7 +673,7 @@ export class Scheduler {
   // ---------------------------------------------------------------- turn ----
 
   // Guarda da race do /wait ("returns at once when idle"): poll até o turno
-  // aparecer como running ANTES de bloquear no wait. O turno também pode
+  // aparecer como running ANTES de esperar o fim. O turno também pode
   // terminar entre polls (falha rápida do motor, ex.: provider indisponível):
   // nesse caso sai quando o desfecho (idle) do turno atual já existe. A
   // interpretação das mensagens é lógica pura em turnOutcome.ts (ordena por
@@ -696,23 +708,42 @@ export class Scheduler {
     }
     if (run.aborted) return { text: null, error: null, reasoning: null, tokens: null, activities: [] };
 
-    try {
-      await adapter.waitSession(run.sessionId, run.directory, WAIT_TIMEOUT_MS);
-    } catch (error) {
+    // Espera do turno: poll curto até a sessão parar ou o deadline global
+    // (WAIT_TIMEOUT_MS). Ver WAIT_POLL_MS no topo: o /wait bloqueante único
+    // estourava o headersTimeout do undici (~300s) em turnos longos.
+    const waitDeadline = Date.now() + WAIT_TIMEOUT_MS;
+    let connFails = 0;
+    let firstConnFailAt = 0;
+    while (Date.now() < waitDeadline) {
       if (run.aborted) return { text: null, error: null, reasoning: null, tokens: null, activities: [] };
-      const name = (error as { name?: string })?.name;
-      if (name === "TimeoutError" || name === "AbortError") {
-        return {
-          text: null,
-          error: `timeout aguardando conclusão do turno (${WAIT_TIMEOUT_MS / 60_000} min)`,
-          reasoning: null,
-          tokens: null,
-          activities: [],
-        };
+      try {
+        const active = await adapter.isSessionActive(run.sessionId, run.directory);
+        connFails = 0; // conexão saudável — zera a janela de falhas
+        if (!active) break; // turno terminou (ou terminou entre polls: o desfecho vem das mensagens)
+      } catch (error) {
+        if (run.aborted) return { text: null, error: null, reasoning: null, tokens: null, activities: [] };
+        connFails += 1;
+        if (firstConnFailAt === 0) firstConnFailAt = Date.now();
+        if (connFails > WAIT_CONN_RETRIES || Date.now() - firstConnFailAt > WAIT_CONN_GRACE_MS) {
+          let detail: string;
+          try {
+            await adapter.health();
+            detail = `falha de comunicação com o side-car durante o turno: ${String(error)}`;
+          } catch {
+            detail = `o side-car caiu ou reiniciou durante o turno: ${String(error)}`;
+          }
+          return { text: null, error: detail, reasoning: null, tokens: null, activities: [] };
+        }
+        await sleep(WAIT_CONN_RETRY_MS);
+        continue;
       }
+      await sleep(WAIT_POLL_MS);
+    }
+    if (run.aborted) return { text: null, error: null, reasoning: null, tokens: null, activities: [] };
+    if (Date.now() >= waitDeadline) {
       return {
         text: null,
-        error: `falha ao aguardar turno no side-car: ${String(error)}`,
+        error: `timeout aguardando conclusão do turno (${WAIT_TIMEOUT_MS / 60_000} min)`,
         reasoning: null,
         tokens: null,
         activities: [],

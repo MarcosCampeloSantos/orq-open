@@ -464,6 +464,9 @@ export class OpencodeAdapter {
 
   // POST /api/experimental/session/{id}/wait — bloqueia até a sessão parar;
   // 204 imediato quando ociosa. Timeout vira AbortError do fetch.
+  // CUIDADO: blocos acima do headersTimeout padrão do undici (~300s) morrem
+  // com "TypeError: fetch failed" genérico (o signal nem dispara) — esperas
+  // longas devem pollar isSessionActive em blocos curtos (ver Scheduler.awaitTurn).
   async waitSession(sessionId: string, directory?: string, timeoutMs = 5_000): Promise<void> {
     await this.request(
       "POST",
