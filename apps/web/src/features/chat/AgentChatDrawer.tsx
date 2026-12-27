@@ -12,6 +12,7 @@ import {
 import type {
   AgentConfig,
   ApprovalRequest,
+  ChatActivityItem,
   ChatMessage,
   PermissionRequest,
   QuestionForm,
@@ -99,6 +100,15 @@ import { usePrefersReducedMotion, useSmoothStream } from "./useSmoothStream";
 //   header + número compacto "42k / 131k" com tooltip na linha do título;
 // - estado vazio acolhedor (EmptyState.tsx): nome/cargo do agente + 3 chips
 //   que apenas preenchem o input.
+// Fase 2B (rastros visíveis, 2026-12-27 — estilo opencode no terminal):
+// - raciocínio/ações SEMPRE visíveis: ao vivo, a bolha de streaming mostra a
+//   linha de status + bloco de raciocínio aberto em streaming + painel de
+//   atividades ao vivo (sem clique); no histórico, cada mensagem do
+//   assistente traz os blocos de rastro abertos por padrão (quando existirem)
+//   com controle discreto de recolher/expandir (ChatMessageBubble.tsx);
+// - a cauda do chat.done captura reasoning/atividades (o clearChatStream do
+//   done não apaga os rastros da bolha antes da mensagem persistida assumir);
+// - o auto-scroll inteligente também acompanha o crescimento das atividades.
 
 // Merge histórico × mensagem otimista: a ordem do servidor manda; mensagens
 // locais ainda ausentes do snapshot (POST 201 chegou antes de um loadHistory
@@ -185,8 +195,15 @@ export function AgentChatDrawer({ agentId, onClose }: { agentId: string; onClose
   // a troca não pisca nem salta. `cut`: Parar pediu interrupção -> mostra
   // tudo na hora, sem dreno animado. A cauda só sai quando o dreno CONCLUI E o
   // loadHistory do done JÁ CHEGOU (tailDrainedRef + historyReadyRef): senão a
-  // resposta some até o reload resolver.
-  const [tail, setTail] = useState<{ text: string; cut: boolean } | null>(null);
+  // resposta some até o reload resolver. Fase 2B: a cauda também captura
+  // reasoning/atividades — o clearChatStream do done zera o buffer e os
+  // rastros sumiriam da bolha antes da mensagem persistida assumir (flicker).
+  const [tail, setTail] = useState<{
+    text: string;
+    reasoning: string;
+    activities: ChatActivityItem[];
+    cut: boolean;
+  } | null>(null);
   const abortedRef = useRef(false);
   const tailDrainedRef = useRef(false);
   const historyReadyRef = useRef(true);
@@ -208,7 +225,16 @@ export function AgentChatDrawer({ agentId, onClose }: { agentId: string; onClose
     doneBaselineRef.current = messages.length;
     tailDrainedRef.current = false;
     historyReadyRef.current = false;
-    setTail(finalText ? { text: finalText, cut: abortedRef.current } : null);
+    setTail(
+      finalText
+        ? {
+            text: finalText,
+            reasoning: stream?.reasoning ?? "",
+            activities: stream?.activities ?? [],
+            cut: abortedRef.current,
+          }
+        : null,
+    );
     abortedRef.current = false;
   }
 
@@ -368,13 +394,15 @@ export function AgentChatDrawer({ agentId, onClose }: { agentId: string; onClose
   // Auto-scroll INTELIGENTE (Fase 2): só acompanha o fundo quando o usuário
   // está perto dele (~72 px). Rolando para cima, novos deltas/mensagens não
   // puxam a viewport; o botão "Ir para o final" volta a ativá-lo.
+  // Fase 2B: os rastros abertos crescem mais (reasoning em streaming +
+  // atividades chegando) — a viewport acompanha os dois também.
   useEffect(() => {
     if (atBottomRef.current) scrollToBottom();
     // Fase 5: a viewport segue o texto REVELADO (useSmoothStream ~60 fps),
     // não o backlog bruto do stream — senão rolaria para um fundo que ainda
     // não foi pintado.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [messages, revealedText, stream?.reasoning, stream?.running]);
+  }, [messages, revealedText, stream?.reasoning, stream?.activities, stream?.running]);
 
   function handleScroll() {
     const el = scrollRef.current;
@@ -790,12 +818,14 @@ export function AgentChatDrawer({ agentId, onClose }: { agentId: string; onClose
                 {/* Bolha de streaming/cauda: o texto JÁ REVELADO suavemente
                     (useSmoothStream) cobre o turno ativo (perseguição) e a
                     cauda do chat.done (dreno ~200 ms no lugar da mensagem
-                    persistida — suprimida nesse ínterim). */}
+                    persistida — suprimida nesse ínterim). Fase 2B: durante a
+                    cauda os rastros vêm da captura do done (o buffer do
+                    stream já foi limpo pelo clearChatStream). */}
                 {(running || tailVisible) && (
                   <ChatStreamingBubble
                     text={revealedText}
-                    reasoning={stream?.reasoning ?? ""}
-                    activities={stream?.activities ?? []}
+                    reasoning={tailVisible ? tail.reasoning : (stream?.reasoning ?? "")}
+                    activities={tailVisible ? tail.activities : (stream?.activities ?? [])}
                   />
                 )}
               </div>

@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { ChevronDown, ChevronRight, X } from "lucide-react";
+import { ChevronDown, ChevronRight } from "lucide-react";
 import type { ChatActivityItem } from "@orq-open/shared";
 
 // Painel de atividades detalhadas do turno (tool calls: ler/escrever arquivo,
@@ -9,10 +9,12 @@ import type { ChatActivityItem } from "@orq-open/shared";
 // - histórico (persistido): itens vêm de chat_messages.activities_json.
 // summary/output já nascem truncados (~1.5 KB) e com segredos redigidos no
 // servidor — a UI só exibe. Textos não citam o motor de execução.
-// Fase 4 (UX arejado): o painel NÃO abre mais por padrão no histórico/streaming
-// — vira peek inline controlado pelo menu ⋯ da bolha (`defaultOpen` inicia
-// expandido quando o usuário pediu "Ver ações"; `onClose` acrescenta o botão
-// discreto de fechar inline no header).
+// Fase 2B (rastros visíveis): o painel nasce ABERTO (`defaultOpen`) nos dois
+// contextos — o rastro fica visível sem clique. O próprio header do painel
+// (contagem + chevron) É o controle discreto de recolher/expandir: recolher
+// dobra a lista, o header nunca some (estado interno via useState — o
+// re-render da lista não fecha sozinho). A margem externa é responsabilidade
+// de quem renderiza (o painel não tem margem própria).
 
 const STATUS_META: Record<ChatActivityItem["status"], { label: string; className: string }> = {
   running: { label: "executando", className: "bg-cyan-400/10 text-cyan-300/90" },
@@ -24,12 +26,10 @@ export function ChatActivityPanel({
   activities,
   live = false,
   defaultOpen = false,
-  onClose,
 }: {
   activities: ChatActivityItem[];
   live?: boolean; // turno em andamento: contagem de "executando" no título
-  defaultOpen?: boolean; // peek inline ("Ver ações"): já nasce expandido
-  onClose?: () => void; // botão discreto de fechar inline no header
+  defaultOpen?: boolean; // rastro visível (Fase 2B): lista já nasce expandida
 }) {
   const [open, setOpen] = useState(defaultOpen);
   if (activities.length === 0) return null;
@@ -39,7 +39,7 @@ export function ChatActivityPanel({
       ? `${activities.length} atividade(s) · ${running} em andamento`
       : `${activities.length} atividade(s) neste turno`;
   return (
-    <div className="mt-2 rounded-lg border border-slate-700/60 bg-slate-950/40">
+    <div className="rounded-lg border border-slate-700/60 bg-slate-950/40">
       <div className="flex items-center">
         <button
           type="button"
@@ -60,17 +60,6 @@ export function ChatActivityPanel({
             />
           )}
         </button>
-        {onClose && (
-          <button
-            type="button"
-            onClick={onClose}
-            title="Ocultar ações"
-            aria-label="Ocultar ações"
-            className="mr-1.5 shrink-0 rounded p-1 text-slate-500 hover:bg-slate-700/50 hover:text-slate-300"
-          >
-            <X className="h-3 w-3" aria-hidden />
-          </button>
-        )}
       </div>
       {open && (
         <ul className="space-y-1.5 border-t border-slate-700/60 px-3 py-2">
