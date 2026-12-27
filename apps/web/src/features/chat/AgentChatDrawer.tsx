@@ -26,8 +26,11 @@ import { SubagentsPanel } from "./SubagentsPanel";
 // - histórico persistido (GET /api/agents/:id/chat) + envio imediato (201
 //   devolve a mensagem gravada: aparece na hora, dedup por id contra o histórico);
 // - streaming ao vivo (chat.delta + chat.reasoning + chat.activity) — bolhas
-//   em ChatMessageBubble.tsx; atividades detalhadas do turno no painel
-//   recolhível (ChatActivityPanel, ao vivo e no histórico persistido);
+//   em ChatMessageBubble.tsx; desde a Fase 4 o streaming mostra UMA linha
+//   discreta de status (reticências + mini frase de reasoningPreview.ts, com
+//   peek inline opcional) em vez do bloco de pensamento/atividades por padrão;
+//   atividades detalhadas do turno ficam no painel recolhível (ChatActivityPanel)
+//   acessado pelo menu ⋯ (MessageActionsMenu) ou pelo peek da linha ao vivo;
 // - badge de estado vivo do agente (agent.state via SSE);
 // - banner de espera ao vivo (AgentStatusBanner: fila/dependência/aprovação/
 //   subagentes — faixa destacada no header) + card de subagentes do turno
@@ -55,6 +58,15 @@ import { SubagentsPanel } from "./SubagentsPanel";
 // - divisores de sessão/compactação: mensagens role 'system' renderizam como
 //   régua centralizada, nunca bolha;
 // - gate de aprovação direto no banner (AgentStatusBanner: Aprovar/Rejeitar).
+// Fase 4 (UX arejado, 2026-12-26):
+// - mais respiro: space-y-5 entre mensagens, bolhas px-4 py-3 (text-sm),
+//   header/composer com padding maior e Markdown com leading-respiro — o
+//   input continua SEMPRE visível na viewport (fix 30e6e69 intacto: min-h-0
+//   no wrapper da lista, scroll só na lista de mensagens, botões de ícone);
+// - rodapé de metadados das bolhas discreto e arejado (gap-x-3 gap-y-1);
+// - pensamento/atividades não ocupam mais espaço por padrão: menu ⋯
+//   (MessageActionsMenu.tsx) abre peek inline controlado por useState;
+// - linha de status ao vivo única durante a geração (reasoningPreview.ts).
 
 // Merge histórico × mensagem otimista: a ordem do servidor manda; mensagens
 // locais ainda ausentes do snapshot (POST 201 chegou antes de um loadHistory
@@ -81,7 +93,7 @@ function formatContextTokens(value: number): string {
 // com o texto do servidor ("— Nova sessão —" / "— Contexto compactado —").
 function ChatSessionDivider({ content }: { content: string }) {
   return (
-    <div className="flex items-center gap-3 py-0.5" role="separator">
+    <div className="flex items-center gap-3 py-1" role="separator">
       <div className="h-px flex-1 bg-slate-800" aria-hidden />
       <span className="shrink-0 text-[10px] uppercase tracking-wider text-slate-500">
         {content}
@@ -391,7 +403,7 @@ export function AgentChatDrawer({ agentId, onClose }: { agentId: string; onClose
         }`}
       >
         {/* Header */}
-        <div className="border-b border-slate-800 px-4 py-3">
+        <div className="border-b border-slate-800 px-5 py-4">
           <div className="flex items-center justify-between gap-2">
             <div className="min-w-0">
               <div className="flex items-center gap-2">
@@ -466,7 +478,7 @@ export function AgentChatDrawer({ agentId, onClose }: { agentId: string; onClose
               a partir de ~75% e rose a partir de ~90%. */}
           {context?.limit ? (
             <div
-              className="mt-2 flex items-center gap-2"
+              className="mt-2.5 flex items-center gap-2"
               title={`contexto da sessão atual: ${formatContextTokens(context.usedTokens)} de ${formatContextTokens(context.limit)} tokens`}
             >
               <div className="h-1 min-w-0 flex-1 overflow-hidden rounded-full bg-slate-800">
@@ -490,7 +502,7 @@ export function AgentChatDrawer({ agentId, onClose }: { agentId: string; onClose
 
         {mode === "config" && agent ? (
           /* Modo Configurar: editor do agente (ex-aba Agentes) */
-          <div className="flex-1 overflow-y-auto px-4 py-3">
+          <div className="flex-1 overflow-y-auto px-5 py-4">
             <AgentConfigForm
               key={agent.id}
               agent={agent}
@@ -502,7 +514,7 @@ export function AgentChatDrawer({ agentId, onClose }: { agentId: string; onClose
           <>
             {/* Aviso sem provider */}
             {notRunnable && notRunnableReason && (
-              <div className="px-4 pt-3">
+              <div className="px-5 pt-4">
                 <Alert tone="warning">
                   {notRunnableReason} — abra Configurar para habilitar o chat.
                 </Alert>
@@ -519,7 +531,7 @@ export function AgentChatDrawer({ agentId, onClose }: { agentId: string; onClose
               <div
                 ref={scrollRef}
                 onScroll={handleScroll}
-                className="h-full space-y-3 overflow-y-auto px-4 py-3"
+                className="h-full space-y-5 overflow-y-auto px-5 py-4"
               >
                 {loading && <p className="text-xs text-slate-500">carregando histórico…</p>}
                 {!loading && messages.length === 0 && !running && (
@@ -568,11 +580,11 @@ export function AgentChatDrawer({ agentId, onClose }: { agentId: string; onClose
 
             {/* Erro + input */}
             {error && (
-              <Alert tone="danger" className="mx-4 mb-2">
+              <Alert tone="danger" className="mx-5 mb-3">
                 {error}
               </Alert>
             )}
-            <div className="border-t border-slate-800 p-3">
+            <div className="border-t border-slate-800 p-4">
               {/* Card compacto: subagentes do turno atual (recolhível) */}
               <SubagentsPanel subagents={subagents} />
               <div className="flex items-end gap-2">
@@ -590,7 +602,7 @@ export function AgentChatDrawer({ agentId, onClose }: { agentId: string; onClose
                   placeholder={
                     notRunnable ? "agente indisponível" : "mensagem (Enter envia, Shift+Enter quebra linha)"
                   }
-                  className="flex-1 resize-none rounded-md border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-100 disabled:opacity-50"
+                  className="flex-1 resize-none rounded-md border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-sm text-slate-100 disabled:opacity-50"
                 />
                 {running ? (
                   <button
@@ -598,7 +610,7 @@ export function AgentChatDrawer({ agentId, onClose }: { agentId: string; onClose
                     onClick={abort}
                     title="parar o turno em andamento"
                     aria-label="Parar"
-                    className="rounded-md border border-rose-400/25 bg-rose-400/10 px-3 py-2 text-rose-300/90 hover:bg-rose-400/15"
+                    className="rounded-md border border-rose-400/25 bg-rose-400/10 px-3.5 py-2.5 text-rose-300/90 hover:bg-rose-400/15"
                   >
                     <Square className="h-3.5 w-3.5 fill-current" aria-hidden />
                   </button>
@@ -609,7 +621,7 @@ export function AgentChatDrawer({ agentId, onClose }: { agentId: string; onClose
                     disabled={sending || notRunnable || input.trim() === ""}
                     title="enviar mensagem"
                     aria-label="Enviar"
-                    className="rounded-md bg-indigo-500 px-3 py-2 text-white hover:bg-indigo-400 disabled:opacity-50"
+                    className="rounded-md bg-indigo-500 px-3.5 py-2.5 text-white hover:bg-indigo-400 disabled:opacity-50"
                   >
                     {sending ? (
                       <LoaderCircle className="h-4 w-4 animate-spin" aria-hidden />

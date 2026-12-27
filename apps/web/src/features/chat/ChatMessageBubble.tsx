@@ -1,21 +1,28 @@
+import { useState } from "react";
 import type { ChatActivityItem, ChatMessage } from "@orq-open/shared";
-import { ChevronRight, RotateCcw } from "lucide-react";
+import { RotateCcw, X } from "lucide-react";
 import { ChatActivityPanel } from "./ChatActivityPanel";
-import { CopyTextButton, MarkdownContent } from "./MarkdownContent";
+import { MarkdownContent } from "./MarkdownContent";
+import { MessageActionsMenu } from "./MessageActionsMenu";
+import { getLiveStatusPreview } from "./reasoningPreview";
 
-// Bolhas do chat direto:
-// - ChatMessageBubble: mensagem persistida (histórico) — "Pensamento" em
-//   <details> fechado por padrão + atividades detalhadas do turno
-//   (activities_json) + rodapé de tokens reais e tempos (duração/fila);
-//   Fase 2: resposta assistant em Markdown seguro (MarkdownContent), botão
-//   discreto de copiar a resposta inteira no rodapé, badge de origem quando a
-//   mensagem nasceu em tarefa/demanda (taskId/demandId/stepKey opcionais) e
-//   "Tentar novamente" só em mensagem do usuário falhou/interrompida;
-// - ChatStreamingBubble: resposta em andamento — "Pensamento" abre quando o
-//   reasoning chega (chat.reasoning), texto (chat.delta, texto leve — Markdown
-//   completo só na mensagem persistida do chat.done) e atividades ao vivo
-//   (chat.activity, ChatActivityPanel).
-// Tokens/tempos: só o que o motor reportou — sem dado, o rodapé é omitido
+// Bolhas do chat direto (Fase 4 — UX arejado):
+// - ChatMessageBubble: mensagem persistida (histórico) — bolha com respiro
+//   (px-4 py-3, text-sm), resposta assistant em Markdown seguro
+//   (MarkdownContent) e rodapé de metadados discreto (horário, duração/fila,
+//   tokens e badge de origem em linha com gap-x-3/gap-y-1). Pensamento e
+//   atividades NÃO renderizam mais sozinhos: o menu ⋯ no canto superior
+//   direito (MessageActionsMenu) oferece "Ver raciocínio", "Ver ações (N)"
+//   (peek inline controlado por useState — nunca fecha sozinho em re-render)
+//   e "Copiar resposta". "Tentar novamente" só em mensagem do usuário
+//   falhou/interrompida;
+// - ChatStreamingBubble: resposta em andamento — SEM bloco de "Pensamento"
+//   aberto e SEM painel de atividades por padrão. Uma única linha discreta
+//   (reticências animadas + mini frase de getLiveStatusPreview) mostra o que
+//   o agente está fazendo; clicável (quando há o que espiar) para revelar
+//   raciocínio/atividades ao vivo inline. O texto (chat.delta) entra como
+//   texto leve; Markdown completo só na mensagem persistida do chat.done.
+// Tokens/tempos: só o que o motor reportou — sem dado, o item é omitido
 // (nunca estimativa). Textos de UI não citam o motor de execução.
 
 const MESSAGE_STATUS_LABELS: Record<string, string> = {
@@ -63,40 +70,58 @@ export function tokenFooter(tokens: TokenInfo): string | null {
   return parts.length > 0 ? parts.join(" · ") : null;
 }
 
-// Bloco "Pensamento" colapsável. Sem texto, nada é renderizado (nunca bloco
-// vazio). `open` só na bolha de streaming (reasoning ao vivo); no histórico
-// fica fechado por padrão e o usuário expande à vontade.
-function ReasoningBlock({ text, open }: { text: string; open?: boolean }) {
-  if (!text) return null;
-  return (
-    <details
-      open={open}
-      className="group mb-2 rounded-md border border-slate-700/60 bg-slate-900/50 px-2 py-1.5"
-    >
-      {/* Marcador nativo do <details> trocado pelo chevron lucide (girado via
-          group-open quando o bloco está aberto; list-none + marker hidden
-          removem o triângulo padrão do browser). */}
-      <summary className="flex cursor-pointer select-none items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wide text-slate-500 list-none hover:text-slate-400 [&::-webkit-details-marker]:hidden">
-        <ChevronRight
-          className="h-3 w-3 shrink-0 text-slate-500 transition-transform group-open:rotate-90"
-          aria-hidden
-        />
-        Pensamento
-      </summary>
-      <p className="mt-1 whitespace-pre-wrap break-words text-[11px] italic text-slate-400">
-        {text}
-      </p>
-    </details>
-  );
-}
-
 // Badge de origem (Fase 2): mensagens nascidas no contexto de uma tarefa/
 // demanda trazem taskId/demandId/stepKey no contrato (opcionais — chat direto
-// não traz e fica limpo). Ex.: "etapa: back-end" ou "tarefa".
+// não traz e fica limpo). Ex.: "etapa: back-end" ou "tarefa". Vive no rodapé
+// de metadados (Fase 4), como mais um item discreto da linha.
 function originLabel(message: ChatMessage): string | null {
   if (message.stepKey) return `etapa: ${message.stepKey}`;
   if (message.taskId || message.demandId) return "tarefa";
   return null;
+}
+
+// Reticências vivas (fade em cascata, sutil): a animação respeita
+// motion-reduce (animate-none) e o conjunto é aria-hidden — a mini frase ao
+// lado é o conteúdo de fato.
+function LiveDots() {
+  return (
+    <span className="flex shrink-0 items-center gap-0.5" aria-hidden>
+      {[0, 1, 2].map((index) => (
+        <span
+          key={index}
+          className="h-1 w-1 animate-pulse rounded-full bg-current motion-reduce:animate-none"
+          style={{ animationDelay: `${index * 220}ms` }}
+        />
+      ))}
+    </span>
+  );
+}
+
+// Bloco inline de raciocínio (peek do menu ⋯ / da linha ao vivo): div comum
+// com estado controlado pelo pai (NUNCA <details> solto — não pode fechar
+// sozinho em re-render) + botão discreto de fechar.
+function ReasoningPeek({ text, onClose }: { text: string; onClose: () => void }) {
+  return (
+    <div className="mt-3 rounded-md border border-slate-700/60 bg-slate-900/60 px-3 py-2">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+          Raciocínio
+        </span>
+        <button
+          type="button"
+          onClick={onClose}
+          title="Ocultar raciocínio"
+          aria-label="Ocultar raciocínio"
+          className="rounded p-0.5 text-slate-500 hover:bg-slate-700/50 hover:text-slate-300"
+        >
+          <X className="h-3 w-3" aria-hidden />
+        </button>
+      </div>
+      <p className="mt-1.5 whitespace-pre-wrap break-words text-[11px] italic leading-relaxed text-slate-400">
+        {text}
+      </p>
+    </div>
+  );
 }
 
 export function ChatMessageBubble({
@@ -123,45 +148,61 @@ export function ChatMessageBubble({
         reasoning: message.tokensReasoning,
         cacheRead: message.tokensCacheRead,
       });
-  // Tempos do turno (v7): duração e espera pela fila — ausentes em mensagens
-  // antigas, o rodapé omite (nunca inventar).
-  const timings: string[] = [];
-  if (message.durationMs != null) timings.push(formatDuration(message.durationMs));
-  if (message.queueWaitMs != null && message.queueWaitMs > 0) {
-    timings.push(`fila ${formatDuration(message.queueWaitMs)}`);
-  }
+  // Peeks inline (menu ⋯): estado controlado por useState — o re-render da
+  // lista nunca os fecha sozinho.
+  const reasoningText = message.reasoning?.trim() ?? "";
+  const activities = message.activities ?? [];
+  const [showReasoning, setShowReasoning] = useState(false);
+  const [showActivities, setShowActivities] = useState(false);
+
   return (
     <div className={`flex ${isUser ? "justify-end" : "justify-start"}`}>
       <div
-        className={`max-w-[85%] rounded-xl px-3 py-2 text-xs ${
+        className={`relative max-w-[85%] rounded-xl px-4 py-3 text-sm ${
           isUser ? "bg-indigo-500/20 text-indigo-100" : "bg-slate-800 text-slate-200"
         }`}
       >
-        {origin && (
-          <span className="mb-1.5 inline-block rounded bg-sky-400/10 px-1.5 py-0.5 text-[10px] font-medium text-sky-300/90">
-            {origin}
-          </span>
+        {!isUser && (
+          <MessageActionsMenu
+            message={message}
+            showReasoning={showReasoning}
+            onToggleReasoning={() => setShowReasoning((value) => !value)}
+            showActivities={showActivities}
+            onToggleActivities={() => setShowActivities((value) => !value)}
+          />
         )}
-        {!isUser && <ReasoningBlock text={message.reasoning ?? ""} />}
         {isUser ? (
           // Usuário: texto cru (preserva exatamente o que foi digitado).
-          <p className="whitespace-pre-wrap break-words">{message.content}</p>
+          <p className="whitespace-pre-wrap break-words leading-relaxed">{message.content}</p>
         ) : (
           <MarkdownContent text={message.content} />
         )}
-        {!isUser && <ChatActivityPanel activities={message.activities ?? []} />}
-        {footer && <p className="mt-1 text-[10px] text-slate-500">{footer}</p>}
-        <div className="mt-1 flex items-center justify-between gap-2 text-[10px] text-slate-500">
+        {!isUser && showReasoning && reasoningText.length > 0 && (
+          <ReasoningPeek text={message.reasoning ?? ""} onClose={() => setShowReasoning(false)} />
+        )}
+        {!isUser && showActivities && activities.length > 0 && (
+          <ChatActivityPanel
+            activities={activities}
+            defaultOpen
+            onClose={() => setShowActivities(false)}
+          />
+        )}
+        {/* Rodapé de metadados: itens discretos e arejados (gap-x-3/gap-y-1) —
+            horário, duração/fila do turno, tokens e origem; nada colado. */}
+        <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] text-slate-500">
           <span>
             {MESSAGE_STATUS_LABELS[message.status] ?? message.status} ·{" "}
             {new Date(message.createdAt).toLocaleTimeString()}
-            {timings.length > 0 ? ` · ${timings.join(" · ")}` : ""}
           </span>
-          {!isUser && (
-            <CopyTextButton
-              getText={() => message.content}
-              className="shrink-0 rounded p-1 text-slate-500 hover:bg-slate-700/50 hover:text-slate-300"
-            />
+          {message.durationMs != null && <span>{formatDuration(message.durationMs)}</span>}
+          {message.queueWaitMs != null && message.queueWaitMs > 0 && (
+            <span>fila {formatDuration(message.queueWaitMs)}</span>
+          )}
+          {footer && <span>{footer}</span>}
+          {origin && (
+            <span className="rounded bg-sky-400/10 px-1.5 py-0.5 font-medium text-sky-300/80">
+              {origin}
+            </span>
           )}
         </div>
         {canRetry && onRetry && (
@@ -171,7 +212,7 @@ export function ChatMessageBubble({
             disabled={retryBusy}
             title="Tentar novamente"
             aria-label="Tentar novamente"
-            className="mt-1.5 rounded-md border border-amber-400/25 bg-amber-400/10 p-1.5 text-amber-300/90 hover:bg-amber-400/15 disabled:opacity-50"
+            className="mt-2 rounded-md border border-amber-400/25 bg-amber-400/10 p-1.5 text-amber-300/90 hover:bg-amber-400/15 disabled:opacity-50"
           >
             <RotateCcw className="h-3.5 w-3.5" aria-hidden />
           </button>
@@ -190,19 +231,58 @@ export function ChatStreamingBubble({
   reasoning: string;
   activities: ChatActivityItem[];
 }) {
+  // Peek inline da linha ao vivo (opcional do contrato): espiar raciocínio/
+  // ações em andamento sem bloco dedicado ocupando espaço por padrão.
+  const [peekOpen, setPeekOpen] = useState(false);
+  const reasoningText = reasoning?.trim() ?? "";
+  const peekable = reasoningText.length > 0 || activities.length > 0;
+  const preview = getLiveStatusPreview({
+    reasoning,
+    activities,
+    hasContent: text.length > 0,
+  });
+
   return (
     <div className="flex justify-start">
-      <div className="max-w-[85%] rounded-xl bg-slate-800 px-3 py-2 text-xs text-slate-200">
-        <ReasoningBlock text={reasoning} open />
-        {text ? (
-          // Streaming: texto leve (sem parse); Markdown completo na mensagem
-          // persistida quando o chat.done chega.
-          <MarkdownContent text={text} streaming />
-        ) : (
-          !reasoning &&
-          activities.length === 0 && <p className="animate-pulse text-slate-500">pensando…</p>
+      <div className="max-w-[85%] rounded-xl bg-slate-800 px-4 py-3 text-sm text-slate-200">
+        {/* Linha única e arejada do estado ao vivo: reticências sutis + mini
+            frase (truncate de 1 linha — não empurra o layout). Clicável para
+            espiar o reasoning/atividades quando há o que ver. */}
+        {preview &&
+          (peekable ? (
+            <button
+              type="button"
+              onClick={() => setPeekOpen((value) => !value)}
+              aria-expanded={peekOpen}
+              title={peekOpen ? "Ocultar detalhes ao vivo" : "Espiar raciocínio/ações ao vivo"}
+              className="flex w-full items-center gap-2 text-left text-[11px] text-slate-500 hover:text-slate-400"
+            >
+              <LiveDots />
+              <span className="min-w-0 flex-1 truncate">{preview}</span>
+            </button>
+          ) : (
+            <div className="flex items-center gap-2 text-[11px] text-slate-500">
+              <LiveDots />
+              <span className="min-w-0 flex-1 truncate">{preview}</span>
+            </div>
+          ))}
+        {text.length > 0 && (
+          <div className={preview ? "mt-2" : undefined}>
+            {/* Streaming: texto leve (sem parse); Markdown completo na mensagem
+                persistida quando o chat.done chega. */}
+            <MarkdownContent text={text} streaming />
+          </div>
         )}
-        <ChatActivityPanel activities={activities} live />
+        {peekOpen && peekable && (
+          <div className="mt-2 space-y-1 border-t border-slate-700/60 pt-2">
+            {reasoningText.length > 0 && (
+              <p className="whitespace-pre-wrap break-words text-[11px] italic leading-relaxed text-slate-400">
+                {reasoning}
+              </p>
+            )}
+            <ChatActivityPanel activities={activities} live defaultOpen />
+          </div>
+        )}
       </div>
     </div>
   );

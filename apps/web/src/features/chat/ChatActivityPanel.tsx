@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { ChevronDown, ChevronRight } from "lucide-react";
+import { ChevronDown, ChevronRight, X } from "lucide-react";
 import type { ChatActivityItem } from "@orq-open/shared";
 
 // Painel de atividades detalhadas do turno (tool calls: ler/escrever arquivo,
@@ -9,6 +9,10 @@ import type { ChatActivityItem } from "@orq-open/shared";
 // - histórico (persistido): itens vêm de chat_messages.activities_json.
 // summary/output já nascem truncados (~1.5 KB) e com segredos redigidos no
 // servidor — a UI só exibe. Textos não citam o motor de execução.
+// Fase 4 (UX arejado): o painel NÃO abre mais por padrão no histórico/streaming
+// — vira peek inline controlado pelo menu ⋯ da bolha (`defaultOpen` inicia
+// expandido quando o usuário pediu "Ver ações"; `onClose` acrescenta o botão
+// discreto de fechar inline no header).
 
 const STATUS_META: Record<ChatActivityItem["status"], { label: string; className: string }> = {
   running: { label: "executando", className: "bg-cyan-400/10 text-cyan-300/90" },
@@ -19,11 +23,15 @@ const STATUS_META: Record<ChatActivityItem["status"], { label: string; className
 export function ChatActivityPanel({
   activities,
   live = false,
+  defaultOpen = false,
+  onClose,
 }: {
   activities: ChatActivityItem[];
   live?: boolean; // turno em andamento: contagem de "executando" no título
+  defaultOpen?: boolean; // peek inline ("Ver ações"): já nasce expandido
+  onClose?: () => void; // botão discreto de fechar inline no header
 }) {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(defaultOpen);
   if (activities.length === 0) return null;
   const running = live ? activities.filter((item) => item.status === "running").length : 0;
   const title =
@@ -32,25 +40,38 @@ export function ChatActivityPanel({
       : `${activities.length} atividade(s) neste turno`;
   return (
     <div className="mt-2 rounded-lg border border-slate-700/60 bg-slate-950/40">
-      <button
-        type="button"
-        onClick={() => setOpen((value) => !value)}
-        aria-expanded={open}
-        className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-[11px] text-slate-300 hover:text-slate-100"
-      >
-        {open ? (
-          <ChevronDown className="h-3.5 w-3.5 shrink-0 text-slate-500" aria-hidden />
-        ) : (
-          <ChevronRight className="h-3.5 w-3.5 shrink-0 text-slate-500" aria-hidden />
+      <div className="flex items-center">
+        <button
+          type="button"
+          onClick={() => setOpen((value) => !value)}
+          aria-expanded={open}
+          className="flex min-w-0 flex-1 items-center gap-2 px-3 py-1.5 text-left text-[11px] text-slate-300 hover:text-slate-100"
+        >
+          {open ? (
+            <ChevronDown className="h-3.5 w-3.5 shrink-0 text-slate-500" aria-hidden />
+          ) : (
+            <ChevronRight className="h-3.5 w-3.5 shrink-0 text-slate-500" aria-hidden />
+          )}
+          <span className="min-w-0 flex-1 truncate">{title}</span>
+          {running > 0 && (
+            <span
+              aria-hidden
+              className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-cyan-400"
+            />
+          )}
+        </button>
+        {onClose && (
+          <button
+            type="button"
+            onClick={onClose}
+            title="Ocultar ações"
+            aria-label="Ocultar ações"
+            className="mr-1.5 shrink-0 rounded p-1 text-slate-500 hover:bg-slate-700/50 hover:text-slate-300"
+          >
+            <X className="h-3 w-3" aria-hidden />
+          </button>
         )}
-        <span className="min-w-0 flex-1 truncate">{title}</span>
-        {running > 0 && (
-          <span
-            aria-hidden
-            className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-cyan-400"
-          />
-        )}
-      </button>
+      </div>
       {open && (
         <ul className="space-y-1.5 border-t border-slate-700/60 px-3 py-2">
           {activities.map((activity) => (
